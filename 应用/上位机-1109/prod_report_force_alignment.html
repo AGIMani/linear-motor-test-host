@@ -1,0 +1,64 @@
+<style>
+  .force-view header {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:16px 0 8px}
+  .force-view h3 {margin:0}
+  .force-actions {display:flex; align-items:center; flex-wrap:wrap; gap:8px}
+  .force-actions button {font:inherit; cursor:pointer; padding:7px 14px; border:1px solid #aebdca; color:#24344b; background:white; border-radius:5px}
+  .force-actions .primary {background:#126bb0; color:white; border-color:#126bb0}
+  .force-view .table-scroll {overflow-x:auto}
+  .force-view table {font-size:14px; font-variant-numeric:tabular-nums}
+  .force-view th, .force-view td {padding:6px 9px}
+  .force-view tbody th {white-space:nowrap}
+  .force-view tbody td:nth-child(5) {white-space:pre}
+  .force-view figure {margin:18px 0 0; overflow-x:auto}
+  .force-view figcaption {font-weight:bold}
+  .force-view figure svg {display:block; width:100%; height:auto}
+  .force-view .speed-key {display:inline-flex; align-items:center; gap:5px; margin:0 14px 4px 0}
+  .force-view .swatch {display:inline-block; width:18px; border-top:3px solid}
+  #force-hall-legend {display:flex; flex-wrap:wrap; gap:4px 14px; margin:8px 0}
+  #force-hall-legend .speed-key {margin:0}
+  #force-speed-filter:not([hidden]) {position:sticky; top:0; z-index:1; display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 0; background:white; border-bottom:1px solid #d8e1e8}
+  #force-speed-filter span {margin-right:4px; font-weight:600}
+  #force-speed-filter button {display:inline-flex; align-items:center; gap:6px; font:inherit; padding:4px 10px; border-radius:5px; border:1px solid #bdcbd4; color:#24344b; background:white; cursor:pointer}
+  #force-speed-filter button[data-speed]::before {content:""; width:10px; height:10px; background:var(--speed-color); border-radius:50%}
+  #force-speed-filter button[aria-pressed="true"] {border-color:#2b485c; background:#e8f0f5; box-shadow:inset 0 0 0 1px #2b485c}
+  @media print {#force-speed-filter:not([hidden]) {position:static}}
+  /* A running older host can still append these PNGs after the interactive charts. */
+  #time-compensation:has(#force-plots:not([hidden])) ~ img:is([alt="测量曲线"], [alt="去程力与回程力_多速度对比"], [alt="齿槽力与摩擦力_多速度对比"]) {display:none}
+  @media print {.force-actions {display:none}}
+</style>
+<div id="force-speed-filter" role="group" aria-label="图表速度，可多选" hidden>
+  <span>图表速度（可多选）</span>
+  <button id="force-speed-all" type="button" aria-pressed="true">全部速度</button>
+</div>
+<div id="time-compensation" class="force-view" aria-labelledby="force-view-title" hidden>
+  <header>
+    <h3 id="force-view-title">去回程力位置对齐与霍尔时间补偿结果</h3>
+    <div class="force-actions">
+      <button type="button" class="primary" id="force-original" aria-controls="force-plots">查看原始图像</button>
+      <button type="button" id="force-download" hidden>下载结果 CSV</button>
+    </div>
+  </header>
+  <p id="force-progress" role="status" aria-live="polite"></p>
+  <div class="table-scroll" id="force-summary">
+    <table aria-label="各速度的力位置对齐与霍尔时间补偿结果">
+      <thead><tr><th>设定→指令速度</th><th>力位置对齐</th><th>去程 / 回程平移（mm）</th><th>有效力配对<br>原始 → 对齐</th><th>霍尔时间补偿</th><th>霍尔延时 / ms</th><th>两路 ADC 往返均方根差 / counts<br>原始 → 补偿</th><th>齿槽力峰峰值 / N</th><th>平均动摩擦力幅值 / N</th></tr></thead>
+      <tbody id="force-results"></tbody>
+    </table>
+  </div>
+  <p id="force-speed-empty" class="muted" role="status" hidden>所选速度没有可显示的力或霍尔 ADC 数据。</p>
+  <div id="force-plots" hidden>
+    <p id="force-legend" aria-label="速度图例"></p>
+    <figure><figcaption id="force-roundtrip-caption">去程力与回程力（实线 / 虚线）</figcaption><svg id="aligned-roundtrip" role="img" aria-label="各速度的去程力与回程力"></svg></figure>
+    <figure><figcaption>齿槽力与有符号动摩擦力（实线 / 虚线）</figcaption><svg id="aligned-components" role="img" aria-label="各速度的齿槽力与动摩擦力"></svg></figure>
+    <figure>
+      <figcaption>霍尔 Sin / Cos 原始 ADC（去程实线 / 回程虚线）</figcaption>
+      <div id="force-hall-legend" aria-label="霍尔通道与速度图例"></div>
+      <svg id="aligned-hall-adc" role="img" aria-label="各速度的霍尔 Sin 和 Cos 原始 ADC 随磁栅位置变化"></svg>
+    </figure>
+  </div>
+</div>
+<noscript>启用浏览器 JavaScript 可查看对齐曲线和原始曲线。原始文件可通过下方链接下载。</noscript>
+<script type="application/json" id="force-alignment-data">/* FORCE_DATA */</script>
+<script>
+/* FORCE_ALIGNMENT_SCRIPT */
+</script>

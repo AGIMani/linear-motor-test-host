@@ -1,0 +1,38 @@
+{
+  "kind": "original",
+  "built_utc": "原版构建时间未记录",
+  "targets": [
+    {
+      "binary": "LinearMotorA.bin",
+      "size": 48864,
+      "sha256": "402a7bee035f0a6fe2aba1f00d23e338db3937663fd67c30d294a1cf14cedb18",
+      "errors": 0,
+      "version": "1.0.0.4",
+      "source": "保持原始固件文件"
+    },
+    {
+      "binary": "LinearMotorB.bin",
+      "size": 48864,
+      "sha256": "36191acbb6783348fb9d1c5947be0dc1e36fe58392c2a344ee70b025d27a10d7",
+      "errors": 0,
+      "version": "1.0.0.4",
+      "source": "保持原始固件文件"
+    },
+    {
+      "binary": "LinearMotorA_S.bin",
+      "size": 48800,
+      "sha256": "fe5a092df9a94de24a3fb60c1fc5f51c8c1b85550562142f11c45b464fb58b04",
+      "errors": 0,
+      "version": "1.1.0.4",
+      "source": "保持原始固件文件"
+    },
+    {
+      "binary": "LinearMotorB_S.bin",
+      "size": 48800,
+      "sha256": "b659f40ede5455112f04f5528dbfca0466f47a340d6b3b66577766bbd5ea866f",
+      "errors": 0,
+      "version": "1.1.0.4",
+      "source": "保持原始固件文件"
+    }
+  ]
+}

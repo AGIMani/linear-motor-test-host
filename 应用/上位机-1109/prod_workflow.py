@@ -1,0 +1,882 @@
+"""独立测试任务：采集、计算、导出；所有 Tk 操作通过事件回到主线程。"""
+from __future__ import annotations
+import copy
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+import threading
+import time
+
+from prod_analysis import roundtrip_pairs, pair_summary, fit_thrust, write_csv, PAIR_FIELDS, STATUS_OUTSIDE_COMMON
+from prod_calibration import analyze_capture
+from prod_hall_preview import preview_point, restore_preview
+from prod_recipes import TASKS, validate_task
+from prod_vector_scan import simulated_passive_force
+from prod_report import save_json, csv_rows, export_measurement, record_layout
+from prod_checkpoint import ThrustCheckpoint, thrust_result
+
+
+class Cancelled(RuntimeError):
+    pass
+
+
+class ForceZeroMismatch(ValueError):
+    retryable = False
+
+
+def validate_force_zero_resume(folder, current):
+    """Legacy captures used offset 0; never join different force frames."""
+    saved = json.loads((Path(folder)/'测试配置.json').read_text(encoding='utf-8-sig'))
+    previous = saved.get('force_zero', {}).get('offset_N', 0.0)
+    offset = current['offset_N']
+    if (not isinstance(previous, (int, float)) or not math.isfinite(previous)
+            or not math.isfinite(offset) or previous != offset):
+        raise ForceZeroMismatch('力置零基准与上次记录不一致，不能混合断点数据；请重新开始本项测量，已有记录保留')
+
+
+def has_resume_setup(task, folder):
+    # A stop before the vector worker's first instruction leaves an empty task directory.
+    folder = Path(folder)
+    return (task != 'elec_alignment' or (folder/'测试配置.json').exists()
+            or (folder/'自动往返原始数据').exists())
+
+
+class TestJob(threading.Thread):
+    def __init__(self, engine, task, recipe, folder, emit, resume=False, *, speed_sweep=False, vector_config=None):
+        super().__init__(daemon=True, name='production-'+task)
+        validate_task(recipe, task)
+        self.engine, self.task = engine, task
+        self.recipe, self.folder = copy.deepcopy(recipe), Path(folder)
+        self.emit = emit
+        self.resume = resume
+        self.vector_config = copy.deepcopy(vector_config)
+        self.speed_sweep = speed_sweep and task == 'hall'
+        self.cancel = threading.Event()
+        self.state, self.error, self.result = 'pending', '', None
+        self.active_run = None
+        self.stop_worker = None
+        self.stop_errors = []
+        self.retryable = task not in ('hall', 'elec_alignment')
+
+    def log(self, message):
+        self.emit('log', str(message))
+
+    def status(self, message, current=0, total=0):
+        self.emit('progress', dict(task=self.task, message=message, current=current, total=total))
+
+    def check(self):
+        if self.cancel.is_set():
+            raise Cancelled('操作者停止；已采集的原始记录保留')
+
+    def request_stop(self):
+        self.cancel.set()
+        if self.task == 'elec_alignment':
+            # The capture owner stops the stepper, verifies PWM shutdown and releases CAN.
+            return
+        if self.stop_worker is None:
+            self.stop_worker = threading.Thread(target=self._stop_hardware, daemon=True, name='production-stop')
+            self.stop_worker.start()
+
+    def _stop_hardware(self):
+        try:
+            self.engine.stop(self)
+        except Exception as exc:
+            self.stop_errors.append(str(exc))
+            self.log('停止请求异常：'+str(exc))
+
+    def _vector_scan(self):
+        from collections import defaultdict
+        from prod_vector_scan import capture_vectors, vector_scan_config
+        from prod_vector_analysis import analyze_vector_scan, save_vector_analysis
+        from prod_vector_resume import completed_angles
+        from prod_vector_reprocess import pending_vector_result
+        cfg = self.vector_config or vector_scan_config(self.recipe, self.engine.config['bench'])
+        raw = self.folder / '自动往返原始数据'
+        rows, completed, config = capture_vectors(getattr(self.engine, 'bench', None),
+            getattr(self.engine, 'can', None), cfg, raw, self.cancel,
+            simulate=self.engine.simulated, simulated_origin=getattr(self.engine, 'origin_context', None),
+            resume=self.resume, on_status=self.status,
+            on_point=lambda row: self.emit('point', dict(task=self.task, row=row)))
+        self.check()
+        self.status('正在校验八矢量往返采样并准备齿槽力和摩擦力校正…')
+        result = analyze_vector_scan(rows, config, completed)
+        usable = completed_angles(rows, completed, config)
+        missing = [angle for i, angle in enumerate(config['angles_deg']) if i not in usable]
+        result['measurement_complete'] = not missing
+        result = pending_vector_result(result)
+        self.result = result
+        result['raw_folder'] = raw.name
+        result['simulated'] = self.engine.simulated
+        result['scan_config'] = config
+        by_leg = defaultdict(list)
+        for row in rows:
+            if row.get('valid_pair', True) and row.get('kind') != 'baseline':
+                by_leg[row['scan_id']].append(row)
+        result['force_preview'] = [
+            {key: row.get(key) for key in ('command_deg', 'leg', 'position_mm', 'net_force_N')}
+            for leg in by_leg.values() for row in leg[::max(1, (len(leg)+95)//96)]]
+        save_vector_analysis(self.folder, result, simulated=self.engine.simulated, rows=rows)
+        if not result.get('measurement_complete'):
+            save_json(self.folder/'结果.json', result)
+            raise ValueError(f'八矢量往返采样不完整，点击“继续”从 {missing[0]:g}° 重测。每程需至少七个有效匀速位置')
+        return result
+
+    def run(self):
+        self.state = 'running'
+        try:
+            self.check()
+            force_zero = self.engine.force_zero_metadata()
+            reuse_setup = self.resume and has_resume_setup(self.task, self.folder)
+            if reuse_setup:
+                validate_force_zero_resume(self.folder, force_zero)
+            export_recipe = self.recipe
+            plan_settings = {}
+            if self.speed_sweep:
+                from prod_force_sweep import SPEEDS, REFERENCE, pass_recipe
+                export_recipe = pass_recipe(self.recipe, REFERENCE)
+                plan_settings = dict(force_speeds_mm_s=list(SPEEDS), hall_reference_speed_mm_s=REFERENCE)
+            if not reuse_setup:
+                save_json(self.folder/'测试配置.json', dict(recipe=export_recipe,task=self.task,
+                          simulated=self.engine.simulated,force_zero=force_zero,**plan_settings))
+            if self.task == 'elec_alignment':
+                self.result = self._vector_scan()
+            elif self.speed_sweep:
+                from prod_force_sweep import run_sweep
+                self.result = run_sweep(self)
+            else:
+                self.result = self.engine.measure(self)
+            self.result['force_zero'] = force_zero
+            self.check()
+            self.status('正在保存曲线与结果…')
+            if self.task == 'elec_alignment':
+                save_json(self.folder/'结果.json', self.result)
+            else:
+                export_measurement(self.folder,self.task,self.result,export_recipe,self.engine.simulated)
+            self.check()
+            if self.speed_sweep:
+                from prod_sequence import result_ready
+                ready, reason = result_ready('hall', self.result, self.folder)
+                if not ready:
+                    raise ValueError('三档结果未完整保存：'+reason)
+            self.state = 'completed'
+        except (Cancelled, InterruptedError) as exc:
+            self.state, self.error = 'stopped', str(exc)
+        except Exception as exc:
+            self.state, self.error = 'failed', str(exc)
+            self.stop_errors.extend(getattr(exc, 'stop_errors', ()))
+            self.unconfirmed_pwm_target = getattr(exc, 'unconfirmed_pwm_target', None)
+            self.retryable = self.retryable and getattr(exc, 'retryable', True)
+            import traceback
+            self.log(traceback.format_exc(limit=5))
+        finally:
+            if self.stop_worker:
+                self.stop_worker.join(timeout=5)
+                if self.stop_worker.is_alive():
+                    self.stop_errors.append('停止线程尚未退出，不能开始下一项')
+            if self.stop_errors:
+                self.state = 'failed'
+                for reason in dict.fromkeys(self.stop_errors):
+                    if reason and reason not in self.error:
+                        self.error += ('；' if self.error else '') + reason
+            try:
+                save_json(self.folder/'运行状态.json', dict(state=self.state,error=self.error,task=self.task,
+                          simulated=self.engine.simulated,raw_data_preserved=True,retryable=self.retryable))
+            except Exception as exc:
+                self.state = 'failed';self.error += '；运行状态保存失败：'+str(exc)
+            self.emit('finished', self)
+
+
+def force_result(rows, expected=None, tolerance=.03, *, align=True):
+    dynamic = any(row.get('acquisition_mode') == 'continuous_position_trigger' for row in rows)
+    alignment = None
+    if dynamic and align:
+        from prod_force_alignment import auto_align_force
+        alignment = auto_align_force(rows)
+        pairs = alignment['pairs']
+    else:
+        pairs = roundtrip_pairs(rows, position_tolerance_mm=tolerance)
+    return _force_result_from_pairs(pairs, expected, dynamic, alignment)
+
+
+def _force_result_from_pairs(pairs, expected, dynamic, alignment=None):
+    summary = pair_summary(pairs)
+    good = [p for p in pairs if p['status']=='已配对']
+    if not good:
+        raise ValueError('没有可配对的有效去程/回程力数据；原始记录已保留')
+    cog = [p['cogging_force_N'] for p in good]
+    friction = [p['friction_force_N'] for p in good]
+    boundary_count = sum(pair['status']==STATUS_OUTSIDE_COMMON for pair in pairs) if dynamic else 0
+    valid = summary['paired']+boundary_count==summary['total'] and (expected is None or summary['total']==expected)
+    effective_range = [min(p['target_stroke_mm'] for p in good), max(p['target_stroke_mm'] for p in good)]
+    notes = []
+    if boundary_count:
+        notes.append(f'首末 {boundary_count} 个网格超出往返共同实测范围，不外推，仅计算有效范围 {effective_range[0]:g}～{effective_range[1]:g} mm')
+    if not valid:
+        notes.append('部分测点缺失或无效，全行程结果需复测')
+    alignment_note = ''
+    if alignment is not None:
+        if alignment['status'] == 'applied':
+            alignment_note = (f"自动水平对齐：去程 {alignment['outbound_shift_mm']:+.4f} mm，"
+                              f"回程 {alignment['return_shift_mm']:+.4f} mm；按对齐后的共同位置计算")
+        elif alignment['status'] == 'unreliable':
+            valid = False
+            alignment_note = '自动对齐未通过：'+alignment['reason']+'；当前保留未对齐参考结果，需复核'
+        else:
+            alignment_note = '自动对齐检查：'+alignment['reason']
+        notes.append(alignment_note)
+    result = dict(pairs=pairs, quality_valid=valid, counts=summary,
+                acquisition_mode='continuous_position_trigger' if dynamic else 'stationary',
+                effective_range_mm=effective_range,boundary_excluded_points=boundary_count,
+                cogging_peak_to_peak_N=max(cog)-min(cog),
+                friction_mean_abs_N=sum(abs(v) for v in friction)/len(friction),
+                notes=notes,
+                method=('连续往返，磁栅每 0.3 mm 触发一次新鲜力值，无停稳等待或平均；按两程实际位置插值到共同测点，仅在相邻有效样本之间计算，不外推或跨漏点；齿槽力=(去程+回程)/2，动摩擦力=(去程-回程)/2；保留有符号原始力' if dynamic else
+                        '每点停稳测量；相同实测位置配对；齿槽力=(去程+回程)/2，摩擦力=(去程-回程)/2；保留有符号原始力'),
+                summary=f"有效配对 {summary['paired']}/{summary['total']} 点；齿槽力峰峰值 {max(cog)-min(cog):.4f} N；"
+                        f"平均摩擦力幅值 {sum(abs(v) for v in friction)/len(friction):.4f} N"+
+                        (f"；边界 {boundary_count} 点不外推，有效范围 {effective_range[0]:g}～{effective_range[1]:g} mm" if boundary_count else ''))
+    if alignment is not None:
+        result['raw_pairs'] = alignment['raw_pairs']
+        result['alignment'] = {key:value for key,value in alignment.items() if key not in ('pairs', 'raw_pairs')}
+        if alignment['status'] == 'measured_position':
+            result['method'] += '；两段行程均支持按磁栅实测位置配对，水平平移量为 0 mm'
+        else:
+            result['method'] += '；按力曲线估计位置差，去回程各向中间移动 50%，在共同有效位置重新插值配对'
+        result['summary'] += '\n'+alignment_note
+    return result
+
+
+def unaligned_hall_result(result, folder=None):
+    """Restore the original force calculation for viewing, without saving files."""
+    result = copy.deepcopy(result)
+    previous = result.get('force') or {}
+    if not previous.get('alignment'):
+        return result
+    expected = previous.get('counts', {}).get('total')
+    path = Path(folder)/'原始数据/force_points.csv' if folder is not None else None
+    if path is not None and path.is_file():
+        from prod_dynamic_sampling import read_analysis_force_rows
+        force = force_result(read_analysis_force_rows(path), expected, align=False)
+    elif isinstance(previous.get('raw_pairs'), list) and previous['raw_pairs']:
+        force = _force_result_from_pairs(previous['raw_pairs'], expected, True)
+    else:
+        raise ValueError('该记录没有可恢复的原始力数据，无法显示未对齐计算结果')
+    return _with_hall_force(result, previous, force, expected)
+
+
+def spatial_hall_result(result, folder, *, recalculate=False):
+    """Use the completed capture's position-aligned force pairs for historical views."""
+    from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION, MODE
+    previous = result.get('force') or {}
+    if not previous:
+        return result
+    mode = previous.get('acquisition_mode') or result.get('acquisition_mode')
+    if mode and mode != MODE:
+        return result
+    path = Path(folder)/'原始数据/force_points.csv'
+    if not path.is_file():
+        return result
+    from hashlib import sha256
+    digest = sha256(path.read_bytes())
+    review = Path(folder)/'力测点速度复核.json'
+    if review.is_file():
+        digest.update(review.read_bytes())
+        digest.update((path.parent/'raw_scale.csv').read_bytes())
+        digest.update((path.parent/'config.json').read_bytes())
+    fingerprint = digest.hexdigest()
+    cached = previous.get('alignment') or {}
+    retry_alignment = cached.get('status') == 'unreliable' and cached.get('revision') != ALIGNMENT_REVISION
+    if (not recalculate and not retry_alignment and cached.get('algorithm') == ALGORITHM
+            and cached.get('input_sha256') == fingerprint):
+        return result
+    from prod_dynamic_sampling import read_analysis_force_rows
+    expected = previous.get('counts', {}).get('total')
+    rows = read_analysis_force_rows(path)
+    if not any(row.get('acquisition_mode') == MODE for row in rows):
+        return result
+    force = force_result(rows, expected)
+    force['alignment']['input_sha256'] = fingerprint
+    return _with_hall_force(copy.deepcopy(result), previous, force, expected)
+
+
+def _with_hall_force(result, previous, force, expected):
+    result['force'] = force
+    summary = result.get('summary', '')
+    old_summary = previous.get('summary', '')
+    result['summary'] = (summary.replace(old_summary, force['summary'], 1) if old_summary and old_summary in summary
+                         else force['summary'])
+    result['notes'] = [note for note in result.get('notes', []) if not note.startswith('力测量：')]
+    result['notes'] += ['力测量：'+note for note in force.get('notes', [])]
+    result['quality_valid'] = bool(result.get('hall_quality_valid', result.get('quality_valid', False))
+                                  and force['quality_valid'])
+    coverage = result.get('sampling_coverage')
+    if coverage and expected and all(key in coverage for key in
+            ('force_valid_per_leg', 'hall_recorded', 'hall_planned')):
+        coverage['valid_pairs'] = force['counts']['paired']
+        coverage['pair_denominator'] = max(1, expected-force['boundary_excluded_points'])
+        minimum = coverage.get('minimum_fraction', .9)
+        coverage['sufficient'] = (all(v/expected >= minimum for v in coverage['force_valid_per_leg'].values())
+            and coverage['valid_pairs']/coverage['pair_denominator'] >= minimum
+            and coverage['hall_recorded']/max(1, coverage['hall_planned']) >= minimum
+            and result.get('hall_fitted') is True)
+        result['quality_valid'] &= coverage['sufficient']
+    return result
+
+
+def finish_result(task, result):
+    if task == 'hall':
+        out, back = result['metrics']['outbound'], result['metrics']['return_validation']
+        result['summary'] = (f"同工件坐标 · 去程拟合 RMSE {out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
+                             f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
+        if result.get('hall_partial_fit'):
+            coverage = result.get('phase_coverage_cycles', {})
+            result['summary'] += (
+                f"\n实际霍尔覆盖 去程 {coverage.get('outbound', 0):.3f} 周期、"
+                f"回程 {coverage.get('return', 0):.3f} 周期：已按有效测点完成局部拟合")
+        if not result['limits_configured']:
+            result['notes'].append('未配置产品误差公差；显示测量与验证结果，不判定产品合格')
+        if result.get('skipped_count'):
+            result['summary'] += f"\n已跳过 {result['skipped_count']} 个测点；曲线与拟合仅使用有效采样"
+        if result.get('hall_missing_count'):
+            result['summary'] += (f"\n霍尔按 {result['hall_recorded_points']}/{result['hall_planned_points']} "
+                                  f"个真实测点拟合，缺少 {result['hall_missing_count']} 点；未补值，完整性需复核")
+    return result
+
+
+def refresh_hall_result(folder,result,settings):
+    """Recompute derived views of a saved result read-only; never rewrite captured ADC."""
+    result=copy.deepcopy(spatial_hall_result(result, folder))
+    try:
+        fresh=finish_result('hall',analyze_capture(Path(folder)/'原始数据','hall',settings))
+        result.update(fresh)
+        result['hall_fitted']=True;result['hall_quality_valid']=fresh['quality_valid']
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        from prod_calibration import reference_hall_result
+        result=finish_result('hall',reference_hall_result(result))
+        result['quality_valid']=False;result['hall_quality_valid']=False
+        result.setdefault('notes',[]).append('历史原始 ADC 无法重新核验：'+str(exc))
+    if result.get('force'):
+        result['summary']=result['force']['summary']+'\n'+result['summary']
+        result['quality_valid']=result['hall_quality_valid'] and result['force']['quality_valid']
+    if result.get('speed_sweep'):
+        from prod_force_sweep import CAPTION
+        result['summary']='已完成三档往返：'+CAPTION+'。\n'+result['summary']
+    return result
+
+
+def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=True):
+    from bench_hall_resume import read_skipped_points
+    skipped = read_skipped_points(folder)
+    try:force=force_result(force_rows,expected,tolerance)
+    except ValueError as exc:
+        pairs=roundtrip_pairs(force_rows,position_tolerance_mm=tolerance)
+        force=dict(pairs=pairs,counts=pair_summary(pairs),quality_valid=False,
+                   notes=[str(exc)],summary='齿槽力 / 摩擦力无法计算：'+str(exc))
+    raw_points = Path(folder)/'force_points.csv'
+    if force.get('alignment') and raw_points.is_file() and not (raw_points.parent.parent/'力测点速度复核.json').exists():
+        # Opening a freshly saved capture should reuse the exact official force pairs.
+        from hashlib import sha256
+        try:
+            force['alignment']['input_sha256'] = sha256(raw_points.read_bytes()).hexdigest()
+        except OSError:
+            pass  # The display cache is optional for a completed measurement.
+    if not fit_hall:
+        from prod_dynamic_sampling import coverage
+        return dict(force=force, sampling_coverage=coverage(force_rows, expected, force, {}))
+    try:
+        result=finish_result('hall',analyze_capture(folder,'hall',settings))
+        result['hall_fitted']=True
+        result['hall_quality_valid']=result['quality_valid']
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        result=dict(hall_fitted=False,hall_quality_valid=False,notes=['霍尔六参数计算失败：'+str(exc)],
+                    summary='霍尔六参数无法拟合：'+str(exc))
+        if skipped:
+            result['summary'] += f'\n已跳过 {len(skipped)} 个测点；缺失点不参与拟合'
+    result.update(skipped_count=len(skipped), skipped_points=skipped)
+    result['force']=force
+    result['quality_valid']=result['hall_quality_valid'] and force['quality_valid']
+    result['notes']+=['力测量：'+note for note in force.get('notes',[])]
+    result['summary']=force['summary']+'\n'+result['summary']
+    dynamic = any(row.get('acquisition_mode') == 'continuous_position_trigger' for row in force_rows)
+    result['acquisition_mode']='continuous_position_trigger' if dynamic else 'stationary'
+    if dynamic:
+        from prod_dynamic_sampling import coverage
+        from prod_dynamic_route import KEY, start_endpoint, route_label
+        result[KEY] = start_endpoint(settings)
+        result['measurement_route'] = route_label(settings)
+        result['summary'] = result['measurement_route']+'\n'+result['summary']
+        result['sampling_coverage'] = coverage(force_rows, expected, force, result)
+        if not result['sampling_coverage']['sufficient']:
+            result['quality_valid'] = False
+            message = '采样数据不足：有效力值、去回配对及霍尔覆盖均须达到 90%；请降低速度后重测本项'
+            result['notes'].append(message)
+            result['summary'] = message+'\n'+result['summary']
+    result['measurement_mode']=('连续一去一回；磁栅每 0.3 mm 即时读取单个力值，同步记录霍尔原始帧；端点静止样本不计入动摩擦；供电接通、驱动输出关闭并校验电流' if dynamic else
+                                '同一往返、同一停稳窗口采集力和霍尔；供电接通、驱动输出关闭并校验电流')
+    return result
+
+
+class RealMeasurements:
+    simulated = False
+    def __init__(self, config, bench, can):
+        self.config, self.bench, self.can = config, bench, can
+
+    def force_zero_metadata(self):
+        return self.bench.service.force_zero_metadata()
+
+    def stop(self, job):
+        errors = []
+        if self.can and self.can.client:
+            self.can.client.end_power_session()
+            try: self.can.disable_dut()
+            except Exception as exc: errors.append(str(exc))
+        if self.bench.running:
+            try: self.bench.service.stop_motion().result(2)
+            except Exception as exc: errors.append(str(exc))
+        if errors: raise RuntimeError('；'.join(errors))
+
+    def _config(self, recipe, kind='force_test'):
+        cfg = dict(self.config[kind])
+        cfg.update(start_mm=0., end_mm=recipe['end_mm'], cycles=1, allow_arrival_correction=True,
+                   speed_mm_s=float(self.config['bench']['move_speed_mm_s']),
+                   force_limit_N=self.config['bench'].get('force_limit_N'))
+        return cfg
+
+    def _complete(self, job, run):
+        if run.state == 'failed':
+            job.retryable = job.retryable and getattr(run, 'retryable', True)
+            raise RuntimeError(run.error or '采集失败')
+        job.check()
+        if run.state != 'completed':
+            raise Cancelled(run.error or '采集已停止')
+
+    def _move(self, job, target, label='定位', check_can=None):
+        from datetime import datetime
+        from bench_travel import ManualMove
+        job.check()
+        cfg=self._config(job.recipe)
+        if job.task == 'hall':
+            cfg['arrival_mm'] = float(job.recipe['settings']['hall_arrival_mm'])
+        self.bench.mechanics().check_position(target)
+        mechanics,_ = self.bench.prepare_motion(cfg['speed_mm_s'])
+        job.status(f'正在定位到 {target:g} mm')
+        if job.resume or (getattr(job,'speed',None) is not None and (job.folder/label).exists()):
+            # Do not collide with the 定位 folder of the interrupted attempt.
+            label=f"{label}_续测{datetime.now().strftime('%H%M%S_%f')}"
+        class CheckedMove(ManualMove):
+            def check(inner):
+                if check_can:check_can()
+                return super().check()
+        run=CheckedMove(self.bench.service,mechanics,cfg,job.folder/label,job.log)
+        run.cancel=job.cancel;job.active_run=run
+        run.execute(target)
+        self._complete(job,run)
+
+    def measure(self, job):
+        if job.task == 'hall':
+            job.retryable = False
+        if not self.bench.running or self.bench.reference_mm is None:
+            raise RuntimeError('请先连接台架并设置当前工件的相对零点')
+        self.bench.mechanics().check_position(job.recipe['end_mm'])
+        job.check()
+        if job.task == 'thrust':
+            self.can.check()
+            return self._thrust(job)
+        if job.task=='hall':
+            self.can.disable_and_verify(limit_A=float(job.recipe['settings']['current_zero_limit_A']))
+            return self._hall(job)
+        if self.can and self.can.running:
+            self.can.client.end_power_session()
+            self.can.disable_dut()
+        if job.task == 'force':
+            return self._force(job)
+        raise ValueError('未知测量项目')
+
+    def _hall(self, job):
+        from bench_force_response import capture_force_response
+        from prod_dynamic_resume import require_force_response_checkpoint
+        raw = job.folder/'原始数据'
+        if job.resume:
+            # Check the previous attempt before the new report can overwrite it.
+            require_force_response_checkpoint(raw)
+        def record_response(report):
+            save_json(job.folder/'测力响应设置.json', report)
+            if (report.get('capture_started') and (raw/'config.json').is_file()
+                    and (report['status'] == 'active' or report.get('postcheck_status'))):
+                save_json(raw/'force_response_check.json', report)
+                if report.get('postcheck_status') == 'failed' and not (raw/'force_response_invalid.json').exists():
+                    save_json(raw/'force_response_invalid.json', report)
+        job.status('读取测力变送器当前滤波和采样档位…')
+        with capture_force_response(self.bench.service, job.check, job.log,
+                record=record_response) as response:
+            return self._hall_capture(job, response)
+
+    def _hall_capture(self, job, response):
+        from prod_dynamic_capture import DynamicCombinedCapture, validate_dynamic_config, MODE
+        from bench_hall_position import SourceHallPosition, source_profile, profile_with_params
+        from bench_travel import stable_scale
+        job.retryable = False
+        recipe=job.recipe; settings=recipe['settings']
+        limit=float(settings['passive_current_limit_counts'])
+        check=lambda:self.can.check_passive_hall(limit)
+        check()
+        small_hall_firmware = bool(recipe['small_firmware'] or
+                                   (recipe['profile'] == 'small' and recipe['motor_id'] == 2))
+        profile=source_profile(recipe['motor_id'],small_hall_firmware)
+        board_values, board_source = self.can.read_hall_parameters()
+        if board_source != 1:
+            raise RuntimeError('板端尚未使用 Flash 霍尔参数；请先走完整行程采 ADC，再下发保存到 Flash 并校验')
+        profile=profile_with_params(profile,board_values)
+        # The production fit consumes raw Sin/Cos.  Do not reject it merely
+        # because the board-reported angle includes its existing nonlinear
+        # calibration (the small-motor board exceeds the legacy 0.03 rad gate).
+        SourceHallPosition(profile, verify_board_angle=False).update(self.can.hall_history()[-1])
+        cfg=self._config(recipe)
+        # Keep the actual sensor settings for resumption and multi-speed comparisons.
+        cfg['force_response'] = dict(version=1, filter=response['filter_active'],
+                                     rate_raw=response['rate_raw'],
+                                     timestamp_policy='continuous_wire_midpoint_v1')
+        from prod_dynamic_route import KEY, start_endpoint, starting_position, require_start, route_label
+        cfg[KEY] = start_endpoint(settings)
+        cfg.update(hall_parameters=list(board_values),hall_parameters_source='Flash',step_mm=.3,acquisition_mode=MODE,
+                   speed_mm_s=float(settings.get('dynamic_force_speed_mm_s',1.)),dwell_s=0.,pair_gap_s=float(settings['pair_gap_s']),speed_tolerance=.2,stale_s=1.,
+                   physical_power_off_confirmed=False,power_supply_on_confirmed=True,drive_output_disabled_verified=True,
+                   combined_force_hall=True,can_motor_id=recipe['motor_id'],motor_size=recipe['motor_size'],
+                    small_firmware=small_hall_firmware,plot_scale_sign=1,comparison_position_source='source',
+                   verify_board_angle=False,
+                   step_settle_s=0.,step_sample_s=0.,settle_s=0.,sample_s=0.,
+                    step_stability_mm=.02,arrival_mm=float(settings['hall_arrival_mm']),
+                    scale_block_recovery=False,skip_no_progress_point=False,
+                    board_hall_zero_angle_rad=getattr(self.can.hall_history()[-1], 'hall_zero_angle_rad', None))
+        # Include the current coordinate frame in preflight, before returning to zero.
+        cfg.update(scale_reference_mm=self.bench.reference_mm,coordinate_sign=self.bench.axis_sign)
+        from prod_motion_origin import motion_origin
+        cfg['motion_origin']=motion_origin(self.bench.service,self.bench.mechanics())
+        if cfg['motion_origin'] is None:
+            raise RuntimeError('缺少工件零点的步进交叉参考，请核对并设置工件零点后开始测量')
+        validate_dynamic_config(cfg,self.bench.mechanics())
+        from prod_dynamic_sampling import measure_capacity, available_speed, require_speed, save_report
+        from prod_dynamic_speed import resolve_speed
+        job.status('静止检测磁栅与测力采样能力…')
+        def sampling_check():
+            job.check(); check()
+        capacity = measure_capacity(self.bench.service, sampling_check)
+        save_report(capacity)
+        save_json(job.folder/'采样能力检测.json', capacity)
+        maximum = available_speed(asdict(self.bench.mechanics()),
+                                  [asdict(e) for e in self.bench.service.endpoints], capacity)
+        require_speed(resolve_speed(cfg['speed_mm_s'], asdict(self.bench.mechanics())), maximum)
+        cfg['sampling_capacity'] = capacity
+        job.log(f'本轮采样速度上限 {maximum:g} mm/s；每 0.3 mm 采点，含一倍通信时间余量')
+        from prod_dynamic_speed import position_timeout_s
+        cfg['point_timeout_s'] = position_timeout_s(
+            cfg['end_mm']-cfg['start_mm'], cfg['actual_speed_mm_s'], cfg['point_timeout_s'])
+        resume = None
+        if job.resume:
+            from prod_dynamic_resume import load_resume
+            resume = load_resume(job.folder/'原始数据', config=cfg, mechanics=self.bench.mechanics(),
+                                 profile=profile, force_zero=self.force_zero_metadata(), simulated=False)
+            from prod_motion_origin import restore_motion_origin
+            restore_motion_origin(self.bench.service, self.bench.mechanics(),
+                                  resume.saved_config['config'].get('motion_origin'))
+            for row in restore_preview(resume.rows, resume.samples, asdict(profile), resume.force_rows,
+                                       current_limit=limit, require_raw_frames=True):
+                job.emit('point',dict(task=job.task,row=row))
+        job.status(route_label(cfg)+'；先定位到测量起点')
+        self._move(job,starting_position(cfg),check_can=check)
+        job.check();check()
+        def origin_check():
+            job.check();check()
+            return self.bench.snapshot()
+        cfg.update(require_start(stable_scale(self.bench.service,check=origin_check),cfg))
+        validate_dynamic_config(cfg,self.bench.mechanics())
+        mechanics,actual=self.bench.prepare_motion(cfg['speed_mm_s'],allow_lower_start_stop=True)
+        cfg['start_stop_adjustment']=copy.deepcopy(self.bench.last_start_stop_adjustment)
+        cfg['actual_speed_mm_s']=actual
+        cfg['nominal_trigger_period_s']=.3/actual
+        def point(row):
+            job.status(f"{'去程' if row['direction']=='outbound' else '回程'}连续采集 · {row['magnetic_relative_mm']:.3f} mm",row['point_index'],cfg['planned_points'])
+            job.emit('point',dict(task=job.task,row=preview_point(row,run.preview_samples,
+                asdict(profile),run.force_rows[-1],current_limit=limit,require_raw_frames=True)))
+        run=DynamicCombinedCapture(self.bench.service,mechanics,cfg,job.folder/'原始数据',
+                            self.can.hall_history,check,self.can.disable_dut,job.log,point,resume=resume)
+        run.cancel=job.cancel;job.active_run=run
+        # A rejected preflight must not overwrite the previous segment's proof.
+        # Mark an actual capture attempt before any resumed files can be changed.
+        response['capture_started'] = True
+        if (job.folder/'原始数据/config.json').is_file():
+            save_json(job.folder/'原始数据/force_response_check.json', response)
+        run.execute();self._complete(job,run)
+        job.status('采集完成，正在计算…')
+        return combined_result(job.folder/'原始数据',settings,run.force_rows,cfg['planned_points']//2,cfg['arrival_mm'],
+                               fit_hall=getattr(job,'fit_hall',True))
+
+    def _force(self, job):
+        from bench_force_static import ForceStatic, validate_static_force_config, pulse_plan
+        cfg=self._config(job.recipe);cfg['physical_power_off_confirmed']=True
+        validate_static_force_config(cfg,self.bench.mechanics())
+        mechanics,actual=self.bench.prepare_motion(cfg['speed_mm_s']);cfg['actual_speed_mm_s']=actual
+        total=2*(len(pulse_plan(0.,cfg['end_mm'],mechanics))+1)
+        def point(row):
+            job.status(f"{'去程' if row['direction']=='outbound' else '回程'}测力 · {row['target_stroke_mm']:.3f} mm",row['point_index'],total)
+            job.emit('point',dict(task='force',row=row))
+        run=ForceStatic(self.bench.service,mechanics,cfg,job.folder/'原始数据',job.log,point)
+        run.cancel=job.cancel;job.active_run=run
+        rows=run.execute()
+        pairs=roundtrip_pairs(rows,position_tolerance_mm=cfg['arrival_mm'])
+        write_csv(job.folder/'齿槽力_摩擦力.csv',pairs,PAIR_FIELDS)
+        self._complete(job,run)
+        result=force_result(rows,run.total_points//2,cfg['arrival_mm'])
+        result['actual_range_mm']=[min(r['position_mm'] for r in rows if r.get('valid_pair')),
+                                   max(r['position_mm'] for r in rows if r.get('valid_pair'))]
+        return result
+
+    def _thrust(self, job):
+        from datetime import datetime
+        from prod_thrust import ThrustRun
+        from bench_rated_thrust import iq_counts, validate_config
+        recipe=job.recipe;cfg=self._config(recipe,'thrust_test')
+        cfg['current_zero_limit_A']=float(recipe['settings']['current_zero_limit_A'])
+        for current in recipe['iq_levels_A']:iq_counts(current,cfg['a_per_count'])
+        validate_config(cfg,self.bench.mechanics(),moving=True)
+        context=dict(reference_mm=self.bench.reference_mm,axis_sign=self.bench.axis_sign,
+                     mechanics=asdict(self.bench.mechanics()),config=cfg)
+        checkpoint=ThrustCheckpoint(job.folder,recipe,context,job.resume)
+        job.result=checkpoint.partial_result()
+        try:
+            for index,(name,target) in enumerate(checkpoint.plan):
+                saved=checkpoint.position(index)
+                if saved['completed']:continue
+                job.check();self.can.check();self.can.disable_dut()
+                mechanics,_=self.bench.prepare_motion(cfg['speed_mm_s'])
+                job.check();self.can.client.begin_power_session(job.cancel)
+                done=[len(saved['levels'])]
+                def row_event(row):
+                    done[0]+=1
+                    job.emit('point',dict(task='thrust',row=dict(row,position_name=name)))
+                    status = (f"已跳过 {row['iq_set_A']:g} A：{row['note']}；继续下一档"
+                              if row.get('skipped') else f"已采 {row['iq_set_A']:g} A")
+                    job.status(f"{name} · {status}",index*len(recipe['iq_levels_A'])+done[0],len(checkpoint.plan)*len(recipe['iq_levels_A']))
+                def level_event(levels,position,off):
+                    checkpoint.commit(index,levels,position,off)
+                    job.result=checkpoint.partial_result()
+                if record_layout(job.folder) == 2:
+                    folder=job.folder/f'位置{index+1}'/('原始数据_'+datetime.now().strftime('%H%M%S_%f'))
+                else:
+                    folder=job.folder/('位置_'+name+'_'+datetime.now().strftime('%H%M%S_%f'))
+                run=ThrustRun(self.bench.service,mechanics,dict(cfg),folder,
+                             client=self.can.client,hall_history=self.can.history,
+                              can_check=self.can.check,
+                             log=job.log,on_row=row_event,on_level=level_event,on_status=lambda s:job.status(name+' · '+s))
+                run.cancel=job.cancel;job.active_run=run
+                try:run.run_position(name,target,recipe['iq_levels_A'],previous_levels=saved['levels'])
+                finally:self.can.client.end_power_session()
+                self._complete(job,run)
+                kt=fit_thrust(run.level_rows,min_points=len(recipe['iq_levels_A']),
+                              min_span_a=cfg['kt_min_span_a'],min_r2=cfg['kt_min_r2'])
+                checkpoint.complete_position(index,kt)
+                job.result=checkpoint.partial_result()
+                save_json(job.folder/'已完成位置.json',[p for p in checkpoint.data['positions'] if p['completed']])
+        finally:
+            checkpoint.data['state']='completed' if len(checkpoint.data['positions'])==len(checkpoint.plan) and all(p['completed'] for p in checkpoint.data['positions']) else 'interrupted'
+            checkpoint.save()
+            self.can.client.end_power_session()
+            self.can.disable_dut()
+        return thrust_result(checkpoint.data['positions'])
+
+
+class SimMeasurements:
+    simulated=True
+    def __init__(self, config, delay=.001):
+        self.config=config;self.delay=delay;self.position=0.
+        self.reset_force_zero()
+        self.force_N=0.;self.iq_A=0.;self.phase_current_A=0.
+
+    def reset_force_zero(self):
+        self.force_zero_offset_N = 0.0
+        self.force_zeroed_at = None
+
+    @property
+    def force_N(self):
+        return self._force_raw_N-self.force_zero_offset_N
+
+    @force_N.setter
+    def force_N(self, value):
+        self._force_raw_N = float(value)
+
+    def force_zero_metadata(self):
+        return dict(offset_N=self.force_zero_offset_N, zeroed_at=self.force_zeroed_at,
+                    method='software; force_N = sensor_N - offset_N; simulated=True')
+
+    def zero_force(self):
+        if not math.isfinite(self._force_raw_N):
+            raise ValueError('模拟力读数无效，未执行力置零')
+        self.force_zero_offset_N = self._force_raw_N
+        self.force_zeroed_at = time.time()
+        return self.force_zero_metadata()
+
+    def stop(self, job):
+        pass
+
+    def _wait(self, job):
+        job.check()
+        if self.delay: job.cancel.wait(self.delay)
+        job.check()
+
+    def measure(self, job):
+        if job.task=='hall': return self._hall(job)
+        if job.task=='force': return self._force(job)
+        return self._thrust(job)
+
+    def _hall(self, job):
+        from prod_dynamic_capture import dynamic_targets, MODE
+        from bench_hall_position import source_profile
+        job.retryable = False
+        r=job.recipe
+        small_hall_firmware = bool(r['small_firmware'] or
+                                   (r['profile'] == 'small' and r['motor_id'] == 2))
+        p=source_profile(r['motor_id'],small_hall_firmware)
+        simulated_params=getattr(self,'hall_parameters',{}).get((r['profile'],r['motor_id']))
+        if simulated_params:
+            from bench_hall_position import profile_with_params
+            p=profile_with_params(p,simulated_params)
+        points=[];samples=[];force_rows=[]
+        cfg=dict(start_mm=0.,end_mm=r['end_mm'],cycles=1,combined_force_hall=True,
+                 step_mm=.3,acquisition_mode=MODE,step_settle_s=0.,step_sample_s=0.,
+                 speed_mm_s=float(r['settings'].get('dynamic_force_speed_mm_s',1.)))
+        from prod_dynamic_route import KEY, start_endpoint, starting_position
+        cfg[KEY] = start_endpoint(r['settings'])
+        targets=dynamic_targets(cfg)
+        cfg['planned_points']=len(targets)
+        from bench_stepper import Mechanics
+        _,cfg['actual_speed_mm_s']=Mechanics(**self.config['bench']['mechanics']).speed(cfg['speed_mm_s'])
+        cfg['nominal_trigger_period_s']=.3/cfg['actual_speed_mm_s']
+        folder=job.folder/'原始数据'
+        origin = list(getattr(self, 'origin_context', [0., 1]))
+        metadata = dict(config=cfg, hall_position=dict(profile=asdict(p)), simulated=True,
+                        simulated_hall_coordinate_version=2, resume_version=1, origin=origin,
+                        bus=dict(force_zero=self.force_zero_metadata()))
+        completed = 0
+        segment = 0
+        if job.resume:
+            from prod_dynamic_resume import load_resume, prepare_files, resume_lead_in
+            resume = load_resume(folder, config=cfg, profile=p, force_zero=self.force_zero_metadata(),
+                                 simulated=True, origin=origin)
+            prepare_files(resume)
+            completed, segment = resume.completed, resume.segment
+            points, samples, force_rows = resume.rows, resume.samples, resume.force_rows
+            self.position = resume_lead_in(cfg, completed)
+            for row in restore_preview(points, samples, asdict(p), force_rows,
+                                       current_limit=float(r['settings']['passive_current_limit_counts'])):
+                job.emit('point', dict(task=job.task, row=row))
+        else:
+            folder.mkdir()
+            self.position = starting_position(cfg)
+        metadata.update(capture_segment=segment, retained_points=completed)
+        save_json(folder/'config.json', metadata)
+        actual_pitch=p.pitch_mm*1.012
+        capture_state='failed'
+        try:
+            for index,(cycle,direction,x) in enumerate(targets,1):
+                if index <= completed:
+                    continue
+                self._wait(job);self.position=x
+                # The decoder applies angle_sign to the physical Hall phase.
+                # Generate that phase so decoded position and the scale share
+                # the workpiece direction, keeping the simulated pitch error.
+                phi=p.angle_sign*x*TWO_PI/actual_pitch
+                phi+=.004*math.sin(2*phi)
+                group=[]
+                for k in range(1):
+                    angle=phi
+                    raw=p.angle_sign*angle*p.pitch_mm/TWO_PI
+                    sample=dict(point_index=index,cycle=cycle,direction=direction,capture_segment=segment, sin_raw=p.sin_offset+p.sin_amplitude*math.sin(angle),
+                                cos_raw=p.cos_offset+p.cos_amplitude*math.cos(angle),source_hall_angle_rad=math.atan2(math.sin(angle),math.cos(angle)),
+                                source_hall_position_mm=raw,comparison_magnetic_mm=x,magnetic_relative_mm=x,
+                                iq_meas=0.,iq_ref=0.,ia_counts=0,ib_counts=0)
+                    group.append(sample);samples.append(sample)
+                point=dict(point_index=index,cycle=cycle,direction=direction,target_mm=x,magnetic_relative_mm=x,
+                            acquisition_mode=MODE,step_mm=.3,capture_segment=segment,
+                            plot_scale_sign=1,comparison_magnetic_mm=x,source_hall_position_mm=sum(v['source_hall_position_mm'] for v in group)/len(group),
+                            hall_sin_raw_mean=sum(v['sin_raw'] for v in group)/len(group),
+                            hall_cos_raw_mean=sum(v['cos_raw'] for v in group)/len(group),
+                            hall_count=len(group))
+                self.hall_adc_current=(point['hall_sin_raw_mean'],point['hall_cos_raw_mean'])
+                points.append(point)
+                force=simulated_passive_force(x, r['nominal_pitch_mm'], direction=='outbound')
+                self.force_N=force;self.iq_A=0.
+                force_row=dict(point_index=index,cycle=cycle,direction=direction,target_stroke_mm=x,position_mm=x,
+                               force_N=self.force_N,force_unzeroed_N=force,force_zero_offset_N=self.force_zero_offset_N,
+                               force_std_N='',force_samples=1,valid_pair=True,stationary=False,cruise=True,fresh_force=True,
+                               acquisition_mode=MODE,step_mm=.3,force_seq=index,trigger_position_mm=x,capture_segment=segment)
+                force_rows.append(force_row)
+                job.status('模拟连续运动 · 磁栅触发即时测力',index,len(targets))
+                job.emit('point',dict(task=job.task,row=preview_point(point,group,asdict(p),force_row,
+                    current_limit=float(r['settings']['passive_current_limit_counts']))))
+            capture_state='completed'
+        finally:
+            # Drop frames of the point that was being sampled when cancelled.
+            accepted_indices={int(row['point_index']) for row in points}
+            samples=[row for row in samples if int(row['point_index']) in accepted_indices]
+            csv_rows(folder/'hall_step_points.csv',points);csv_rows(folder/'point_hall_samples.csv',samples)
+            csv_rows(folder/'force_points.csv',force_rows)
+            save_json(folder/'config.json',metadata)
+            save_json(folder/'result.json',dict(state='stopped' if job.cancel.is_set() else capture_state,planned_points=len(targets),simulated=True))
+        self.position=starting_position(cfg)
+        return combined_result(folder,r['settings'],force_rows,len(targets)//2,float(r['settings']['hall_arrival_mm']),
+                               fit_hall=getattr(job,'fit_hall',True))
+
+    def _force(self, job):
+        r=job.recipe
+        length=abs(r['end_mm']);sign=1 if r['end_mm']>0 else -1
+        count=math.ceil(length/.15);grid=[sign*min(i*.15,length) for i in range(count+1)]
+        rows=[];folder=job.folder/'原始数据';folder.mkdir()
+        try:
+            for direction,positions in [('outbound',grid),('return',list(reversed(grid)))]:
+                for x in positions:
+                    self._wait(job);self.position=x
+                    force=simulated_passive_force(x, r['nominal_pitch_mm'], direction=='outbound')
+                    self.force_N=force
+                    row=dict(point_index=len(rows)+1,cycle=1,direction=direction,target_stroke_mm=x,position_mm=x,
+                             force_N=self.force_N,force_std_N=.005,valid_pair=True,stationary=True)
+                    rows.append(row);job.emit('point',dict(task='force',row=row));job.status('模拟停稳测力',len(rows),2*len(grid))
+        finally:
+            csv_rows(folder/'force_points.csv',rows)
+        result=force_result(rows,len(grid));write_csv(job.folder/'齿槽力_摩擦力.csv',result['pairs'],PAIR_FIELDS)
+        return result
+
+    def _thrust(self, job):
+        r=job.recipe
+        checkpoint=ThrustCheckpoint(job.folder,r,dict(simulated=True,origin=getattr(self,'origin_context',[0.,1])),job.resume)
+        job.result=checkpoint.partial_result()
+        try:
+            for index,(name,target) in enumerate(checkpoint.plan):
+                saved=checkpoint.position(index)
+                if saved['completed']:continue
+                self.position=target
+                levels=list(saved['levels'])
+                for current in r['iq_levels_A'][len(levels):]:
+                    self._wait(job)
+                    # A fresh zero-current baseline belongs to each simulated level.
+                    baseline=.2 + .03*len(levels)
+                    iq=current*.997
+                    self.iq_A=iq;self.force_N=(7.5+index*.1)*iq+baseline
+                    row=dict(iq_set_A=current,iq_A=iq,force_N=self.force_N,valid=True,note='模拟',position_mm=target,
+                             baseline_method='per_current',baseline_force_N=baseline-self.force_zero_offset_N,
+                             delta_force_N=self.force_N-(baseline-self.force_zero_offset_N),baseline_iq_A=0.,baseline_position_mm=target)
+                    levels.append(row)
+                    checkpoint.commit(index,levels,target,'模拟关闭已确认')
+                    job.result=checkpoint.partial_result()
+                    job.emit('point',dict(task='thrust',row=dict(row,position_name=name)))
+                    job.status('模拟 '+name+' 测力',index*len(r['iq_levels_A'])+len(levels),len(checkpoint.plan)*len(r['iq_levels_A']))
+                checkpoint.complete_position(index,fit_thrust(levels,min_points=len(levels)))
+                save_json(job.folder/'已完成位置.json',[p for p in checkpoint.data['positions'] if p['completed']])
+        finally:
+            self.iq_A=0.
+            checkpoint.data['state']='completed' if len(checkpoint.data['positions'])==len(checkpoint.plan) and all(p['completed'] for p in checkpoint.data['positions']) else 'interrupted'
+            checkpoint.save()
+        return thrust_result(checkpoint.data['positions'])
+
+
+TWO_PI=2*math.pi

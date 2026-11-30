@@ -1,0 +1,217 @@
+"""Offline coverage for restoring measured Hall parameters by workpiece identity."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, call, patch
+
+APP = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(APP), str(APP/'tools'), str(APP/'tests')]
+
+import test_sequence_power_consent as ui_fixture
+from prod_hall_setup import load_stroke_parameters
+from prod_report import Workpiece
+
+
+VALUES = (2056., 2093.5, 347., 318.5)
+EXTREMA = (1709, 2403, 1775, 2412)
+
+
+def archive(root, index, identity, *, simulated=True, **changes):
+    folder = root/'台架定位'/f'全行程ADC_20261118_170000_{index:06d}'
+    folder.mkdir(parents=True)
+    record = dict(completed=True, simulated=simulated, node=identity[2],
+                  scope=[*identity, 1450., 'simulation' if simulated else 123456],
+                  samples=241, error='', values=VALUES, extrema=EXTREMA)
+    record.update(changes)
+    (folder/'ADC计算结果.json').write_text(json.dumps(record), encoding='utf-8')
+    return folder
+
+
+class StrokeHistoryTests(unittest.TestCase):
+    def test_latest_valid_capture_requires_the_four_identity_fields_and_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            identity = ('3', 'large', 6, -19.)
+            archive(root, 1, identity, simulated=False)
+            latest = archive(root, 2, identity, simulated=False)
+            for index, foreign in enumerate((
+                    ('other', 'large', 6, -19.), ('3', 'medium', 6, -19.),
+                    ('3', 'large', 3, -19.), ('3', 'large', 6, 19.)), 3):
+                archive(root, index, foreign, simulated=False)
+            simulated = archive(root, 7, identity)
+            archive(root, 8, identity, simulated=False, completed=False)
+            archive(root, 9, identity, simulated=False, values=(0., 0., 0., 0.))
+            self.assertEqual(Path(load_stroke_parameters(root, identity, False)['folder']), latest)
+            self.assertEqual(Path(load_stroke_parameters(root, identity, True)['folder']), simulated)
+            self.assertIsNone(load_stroke_parameters(root, ('unseen', *identity[1:]), False))
+
+    def test_saved_board_parameters_require_matching_workpiece_and_flash_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            identity = ('511', 'large', 3, -19.)
+            workpiece = root/'511'
+            capture = workpiece/'六参数数据'
+            raw = capture/'原始数据'
+            raw.mkdir(parents=True)
+            recipe = dict(serial='511', profile='large', motor_size='大电机', motor_id=3,
+                          start_mm=0., end_mm=-19., small_firmware=False, settings={})
+            hall = dict(state='completed', folder='六参数数据', recipe=recipe)
+            index = dict(version=3, layout=2, serial='511', recipe=recipe, simulated=False,
+                         measurements=dict(hall=hall), measurement_history=[])
+            (workpiece/'工件记录.json').write_text(json.dumps(index), encoding='utf-8')
+            (capture/'测试配置.json').write_text(json.dumps(dict(recipe=recipe, task='hall',
+                                                         simulated=False)), encoding='utf-8')
+            state = dict(state='completed', task='hall', simulated=False, error='')
+            (capture/'运行状态.json').write_text(json.dumps(state), encoding='utf-8')
+            cfg = dict(start_mm=0., end_mm=-19., can_motor_id=3, motor_size='大电机',
+                       small_firmware=False, hall_parameters=list(VALUES), hall_parameters_source='Flash')
+            profile = dict(motor_size='大电机', sin_offset=VALUES[0], cos_offset=VALUES[1],
+                           sin_amplitude=VALUES[2], cos_amplitude=VALUES[3])
+            source = dict(config=cfg, simulated=False, hall_position=dict(profile=profile))
+            config_file = raw/'config.json'
+            config_file.write_text(json.dumps(source), encoding='utf-8')
+            board_record = load_stroke_parameters(root, identity, False)
+            self.assertEqual(tuple(board_record['values']), VALUES)
+            self.assertEqual(board_record['record_source'], 'flash_readback')
+            for key, value in [('hall_parameters_source', '固件默认'), ('can_motor_id', 6),
+                               ('end_mm', 19.)]:
+                with self.subTest(key=key):
+                    config_file.write_text(json.dumps(dict(source, config=dict(cfg, **{key:value}))),
+                                           encoding='utf-8')
+                    self.assertIsNone(load_stroke_parameters(root, identity, False))
+
+
+class RestoreHallParametersUITests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = ui_fixture.SequencePowerConsentTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.app = app = self.fixture.app
+        self.session = app.session = Workpiece(app.results_root, app.recipe(), simulate=True)
+        self.session.data['origin'] = dict(reference_mm=app.positioning.absolute_mm, axis_sign=1)
+        self.session.save()
+        identity = app._hall_setup_scope()[:4]
+        self.folder = archive(app.results_root, 1, identity)
+        app.hall_setup_pending = None
+        app.engine.hall_parameters.clear()
+
+        def in_order(action, done):
+            try:
+                value = action()
+            except Exception as exc:
+                done(None, str(exc))
+            else:
+                done(value, None)
+
+        self.fixture.stack.enter_context(patch.object(app, '_background', side_effect=in_order))
+
+    def assert_restored(self):
+        app = self.app
+        self.assertEqual([float(var.get()) for var in app.hall_setup_values], list(VALUES))
+        self.assertEqual(app.hall_setup_pending['scope'], app._hall_setup_scope())
+        self.assertEqual(Path(app.hall_setup_pending['folder']), self.folder)
+        self.assertFalse(app.hall_flash_success.get())
+
+    def test_restore_zero_loads_measured_values_and_one_click_saves_with_readback(self):
+        app = self.app
+        app.zero_ready = False
+        app.positioning.reference_mm = None
+        app.restore_zero_button.invoke()
+        self.assertTrue(app.zero_ready)
+        self.assert_restored()
+        self.assertEqual(app.engine.hall_parameters, {})
+        self.assertFalse((self.folder/'Flash校验结果.json').exists())
+
+        with patch('tkinter.messagebox.askyesno') as confirm:
+            app.hall_setup_save_button.invoke()
+            confirm.assert_not_called()
+        self.assertEqual(tuple(app.engine.hall_parameters[(app._profile_key(), int(app.motor.get()))]), VALUES)
+        receipt = json.loads((self.folder/'Flash校验结果.json').read_text(encoding='utf-8'))
+        self.assertTrue(receipt['verified'])
+        self.assertTrue(receipt['simulated'])
+        self.assertEqual(tuple(receipt['values']), VALUES)
+        self.assertTrue(app.hall_flash_success.get())
+
+    def test_changed_connected_node_blocks_pending_write(self):
+        app = self.app
+        app.restore_zero_button.invoke()
+        self.assert_restored()
+        app.sim_motor_id = int(app.motor.get()) + 1
+        app.hall_setup_save_button.invoke()
+        self.assertEqual(app.engine.hall_parameters, {})
+        self.assertFalse((self.folder/'Flash校验结果.json').exists())
+
+    def test_fresh_stroke_retains_its_original_save_confirmation(self):
+        app = self.app
+        app._begin_hall_stroke()
+        app._end_hall_stroke(True)
+        self.assertIsNotNone(app.hall_setup_pending)
+        with patch('tkinter.messagebox.askyesno', return_value=False) as confirm:
+            app.hall_setup_save_button.invoke()
+            confirm.assert_called_once()
+        self.assertEqual(app.engine.hall_parameters, {})
+
+    def test_real_write_path_uses_verified_can_method_only_after_button_click(self):
+        app = self.app
+        identity = app._hall_setup_scope()[:4]
+        folder = archive(app.results_root, 2, identity, simulated=False)
+        bench = Mock(running=True, reference_mm=1535.539)
+        can = Mock(running=True, client=object(), motor_id=identity[2], channel=app.channel.get().strip())
+        can.age.return_value = 0.01
+        transport = Mock()
+        bench.service.stop_motion = transport.stop
+        can.disable_for_ota = transport.disable
+        can.save_hall_parameters = transport.write_and_verify
+        transport.write_and_verify.return_value = (VALUES, 1)
+        with (patch.object(app, 'simulate', False), patch.object(app, 'bench', bench),
+              patch.object(app, 'can', can), patch('bench_stepper.wait_stopped', transport.wait)):
+            app.connect_motor()
+            self.assertEqual(Path(app.hall_setup_pending['folder']), folder)
+            self.assertEqual(transport.mock_calls, [])
+            can.check.side_effect = ValueError('stale telemetry')
+            app.hall_setup_save_button.invoke()
+            self.assertEqual(transport.mock_calls, [])
+            can.check.side_effect = None
+            app.hall_setup_save_button.invoke()
+            self.assertEqual(transport.mock_calls, [
+                call.stop(), call.stop().result(2), call.wait(bench.service), call.disable(),
+                call.write_and_verify(VALUES, cancel=app.hall_setup_cancel)])
+            receipt = json.loads((folder/'Flash校验结果.json').read_text(encoding='utf-8'))
+            self.assertTrue(receipt['verified'])
+            self.assertFalse(receipt['simulated'])
+            self.assertEqual(tuple(receipt['values']), VALUES)
+
+    def test_firmware_handoff_does_not_restore_historical_candidate(self):
+        app = self.app
+        app.sim_can_connected = False
+        with patch.object(app, '_restore_recorded_hall_setup', wraps=app._restore_recorded_hall_setup) as load:
+            app.connect_motor(ota_handoff=True)
+            self.assertTrue(app.sim_can_connected)
+            load.assert_not_called()
+        self.assertIsNone(app.hall_setup_pending)
+        self.assertEqual(app.engine.hall_parameters, {})
+
+    def test_same_node_reconnect_recovers_display_and_other_serial_never_inherits_it(self):
+        app = self.app
+        app.disconnect_motor()
+        app.connect_motor()
+        self.assert_restored()
+        app.reconnect_motor()
+        self.assert_restored()
+        self.assertEqual(app.engine.hall_parameters, {})
+        app.disconnect_motor()
+        app.serial.set('other-workpiece-same-node')
+        app.connect_motor()
+        self.assertTrue(app.motor_connected())
+        self.assertEqual([var.get() for var in app.hall_setup_values], ['—']*4)
+        self.assertIsNone(app.hall_setup_pending)
+        app.hall_setup_save_button.invoke()
+        self.assertEqual(app.engine.hall_parameters, {})
+        self.assertFalse((self.folder/'Flash校验结果.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
+

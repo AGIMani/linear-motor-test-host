@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "endpoints": [
+    {
+      "role": "force",
+      "port": "COM9",
+      "baud": 19200,
+      "address": 3,
+      "parity": "N",
+      "stopbits": 1,
+      "period_s": 0.01
+    },
+    {
+      "role": "scale",
+      "port": "COM7",
+      "baud": 19200,
+      "address": 2,
+      "parity": "N",
+      "stopbits": 1,
+      "period_s": 0.01
+    }
+  ],
+  "measured_at": "2026-11-23 19:10:10",
+  "maximum_speed_mm_s": 4.258472583417553,
+  "budget_s": 0.07044779416173697,
+  "margin": 2.0,
+  "force_cycle_max_s": 0.03377840000030119,
+  "force_query_max_s": 0.011542797088623047,
+  "scale_gap_max_s": 0.023681099992245436,
+  "source": "本轮静止状态只读检测；每点力值及单位均重新读取",
+  "force_reads": 32,
+  "scale_intervals": 47
+}

@@ -1,0 +1,8 @@
+/缓存/
+/结果/
+/x64/production_bridge/
+/应用/上位机-1109/修改备份_*/
+__pycache__/
+*.pyc
+*.pyo
+*.log

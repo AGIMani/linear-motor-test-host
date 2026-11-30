@@ -1,0 +1,170 @@
+{
+  "version": 2,
+  "tools_dir": "tools",
+  "bench": {
+    "devices": [
+      {
+        "role": "stepper",
+        "port": "COM8",
+        "baud": 19200,
+        "address": 1,
+        "period_s": 0.01,
+        "parity": "N",
+        "stopbits": 1,
+        "scale": 0.001,
+        "offset": 0,
+        "gravity": 9.80665,
+        "status_register": 108
+      },
+      {
+        "role": "scale",
+        "port": "COM7",
+        "baud": 19200,
+        "address": 2,
+        "period_s": 0.01,
+        "parity": "N",
+        "stopbits": 1,
+        "scale": 0.001,
+        "offset": 0,
+        "gravity": 9.80665,
+        "status_register": null
+      },
+      {
+        "role": "force",
+        "port": "COM9",
+        "baud": 19200,
+        "address": 3,
+        "period_s": 0.01,
+        "parity": "N",
+        "stopbits": 1,
+        "scale": 0.001,
+        "offset": 0,
+        "gravity": 9.80665,
+        "status_register": null
+      }
+    ],
+    "mechanics": {
+      "mm_per_rev": 6,
+      "pulses_per_rev": 4000,
+      "direction": -1,
+      "minimum_mm": -25,
+      "maximum_mm": 25,
+      "maximum_speed_mm_s": 60,
+      "position_limits_enabled": false
+    },
+    "move_speed_mm_s": 6,
+    "manual_arrival_mm": 0.05,
+    "accel_rps2": 100,
+    "decel_rps2": 100,
+    "force_limit_N": null,
+    "connect_timeout_s": 2,
+    "scale_block_recovery_enabled": false,
+    "scale_mount": "mover"
+  },
+  "can": {
+    "channel": "0",
+    "motor_id": 3,
+    "connect_timeout_s": 3
+  },
+  "force_test": {
+    "start_mm": 0,
+    "end_mm": 15,
+    "speed_mm_s": 6,
+    "settle_s": 0.4,
+    "sample_s": 0.2,
+    "arrival_mm": 0.03,
+    "stability_mm": 0.02,
+    "point_timeout_s": 120,
+    "cycles": 1
+  },
+  "thrust_test": {
+    "end_mm": 15,
+    "iq_levels_A": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "max_current_A": 3,
+    "speed_mm_s": 6,
+    "settle_s": 0.4,
+    "sample_s": 1,
+    "arrival_mm": 0.05,
+    "stability_mm": 0.02,
+    "point_timeout_s": 120,
+    "a_per_count": 0.001374,
+    "current_zero_wait_s": 3,
+    "kt_min_points": 3,
+    "kt_min_span_a": 1,
+    "kt_min_r2": 0.9
+  },
+  "paths": {
+    "results": "../../结果"
+  },
+  "_sources": {
+    "bench.devices": "tools/captures/bench_rs485_connection.json（2026-10-19 11:33 实机成功）",
+    "bench.mechanics": "原上位机默认值：导程 6 mm、4000 pulse/rev、±25 mm、≤60 mm/s",
+    "bench.move_speed_mm_s": "tools/captures/bench_static/force_static_20261013_* 的 speed_mm_s=6.0",
+    "bench.accel_rps2": "同上记录 accel_rps2=100",
+    "can.motor_id": "2026-10-19 大电机 V3 采集 rated_thrust_points.csv 的 can_motor_id=3",
+    "force_test": "2026-10-13 实机 force_static 配置（settle 0.4 / sample 0.2 / arrival 0.03 / stability 0.02 / timeout 120）",
+    "thrust_test.settle_s/sample_s/arrival_mm": "settle 0.4 / sample 1.0 沿用既有配置；2026-11-12 按用户要求将推力位置容差改为 0.05 mm",
+    "thrust_test.a_per_count": "固件 app_current_sample.h，与 bench_rated_thrust.A_PER_COUNT 一致",
+    "thrust_test.kt_min_*": "未取得产品判定标准；当前仅作为“数据质量”阈值，需确认",
+    "thrust_test.max_current_A": "大、中电机最大档位 3 A；小电机使用独立的 0～2 A 四等分档位",
+    "thrust_test.small_motor_iq_levels_A": "小电机八位置推力系数档位：0、0.5、1、1.5、2 A",
+    "production.hall_step_mm": "2026-11-13：连续一去一回，磁栅每0.3 mm立即读取一个新鲜力值；不逐点停车、不等待停稳或采样平均，端点静止数据不计入动摩擦",
+    "bench.mechanics.direction": "2026-11-05新台架原始记录：+3333脉冲对应磁栅约-4.981/-4.990/-4.990 mm；direction=-1，coordinate_sign保留+1",
+    "bench.scale_block_recovery_enabled": "新台架禁用按步进推算自动修正磁栅值，保留真实位置与交叉校验",
+    "production.hall_acquisition_mode": "continuous_position_trigger；原停稳窗口参数仅用于历史兼容，新连续联测不使用",
+    "production.dynamic_force_speed_mm_s": "界面设置；Y2SD2-S40C手册306速度0.01～50 rps、0.01 rps分辨率，受现有机构限速；SBT9040转换码率与通信/滤波须满足每0.3 mm采力所需频率。",
+    "production.hall_arrival_mm": "2026-11-13按用户要求：连续齿槽力/动摩擦实验到位容差改为0.05 mm，适用于实验前定位与两端到位检查；工件505实测偏差0.036 mm。"
+  },
+  "production": {
+    "profile": "large",
+    "travel_mm": 19,
+    "small_firmware": false,
+    "hall_settle_s": 0.2,
+    "hall_sample_s": 0.3,
+    "hall_arrival_mm": 0.05,
+    "pair_gap_s": 0.2,
+    "passive_current_limit_counts": 30,
+    "current_zero_limit_A": 0.05,
+    "hall_validation_rmse_mm": null,
+    "hall_validation_max_mm": null,
+    "hall_step_mm": 0.3,
+    "small_auto_zero_reference_by_motor": {
+      "1": 16321.0,
+      "2": 16147.0,
+      "4": 16322.0
+    },
+    "large_auto_zero_reference_by_motor": {
+      "3": 1291.0,
+      "6": 1291.0
+    },
+    "small_thrust_iq_levels_A": [
+      0,
+      0.5,
+      1,
+      1.5,
+      2
+    ],
+    "auto_zero_reference_requires_confirmation": true,
+    "auto_zero_confirmed_nodes": [
+      "large:3",
+      "medium:2",
+      "small:2",
+      "large:6",
+      "medium:5",
+      "small:4",
+      "small:1"
+    ],
+    "medium_auto_zero_reference_by_motor": {
+      "2": 1505.4,
+      "5": 1501.2
+    },
+    "hall_acquisition_mode": "continuous_position_trigger",
+    "dynamic_force_speed_mm_s": 1.0,
+    "dynamic_start_endpoint": "zero"
+  }
+}

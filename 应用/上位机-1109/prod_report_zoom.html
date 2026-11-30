@@ -1,0 +1,622 @@
+<style>
+  [data-zoom-chart] {cursor:zoom-in}
+  [data-zoom-chart]:focus-visible {outline:2px solid #126bb0; outline-offset:2px}
+  .report-zoom-preview {font:inherit; font-size:.88em; color:#126bb0; background:white; border:1px solid #c4d1db; border-radius:4px; cursor:pointer; margin:0 .9em 0 -.4em}
+  #report-chart-zoom {box-sizing:border-box; width:min(96vw,1660px); height:92vh; height:92dvh; max-width:97vw; max-height:96vh; margin:auto; padding:0; border:1px solid #aebdca; border-radius:8px; color:#24344b; background:white}
+  #report-chart-zoom[open] {display:flex; flex-direction:column}
+  #report-chart-zoom::backdrop {background:rgb(20 34 47 / 58%)}
+  #report-chart-zoom header, #report-chart-zoom .zoom-tools {display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:8px 14px}
+  #report-chart-zoom header {justify-content:space-between; border-bottom:1px solid #d8e1e8}
+  #report-chart-zoom button {font:inherit; cursor:pointer; padding:4px 10px; color:#24344b; background:white; border:1px solid #b6c6d3; border-radius:4px}
+  #report-chart-zoom button[aria-pressed="true"] {color:white; background:#126bb0; border-color:#126bb0}
+  #report-chart-zoom button:disabled {opacity:.45; cursor:default}
+  #report-chart-zoom output {min-width:4em; text-align:center; font-variant-numeric:tabular-nums}
+  #report-chart-zoom .zoom-hint {color:#536579; font-size:.9em}
+  #report-chart-zoom .zoom-legend:not(:empty) {padding:1px 14px 6px}
+  #report-chart-zoom .speed-key {display:inline-flex; align-items:center; gap:5px; margin-right:14px; font-size:.9em}
+  #report-chart-zoom .swatch {display:inline-block; width:18px; border-top:3px solid}
+  #report-chart-zoom .zoom-stage {display:block; flex:1 1 0; min-height:0; min-width:0; width:100%; overflow:hidden; border-top:1px solid #d8e1e8; background:white; touch-action:none; user-select:none; cursor:crosshair}
+  #report-chart-zoom .zoom-stage[data-mode="pan"] {cursor:grab}
+  #report-chart-zoom .zoom-stage[data-mode="pan"]:active {cursor:grabbing}
+  #report-chart-zoom .zoom-content {display:flex; flex:1 1 0; min-height:0; overflow:hidden}
+  #report-chart-zoom .zoom-reading {width:clamp(190px,23vw,340px); flex:none; padding:10px; border-left:1px solid #d8e1e8; overflow:auto; font-size:.87em; box-sizing:border-box}
+  #report-chart-zoom .zoom-reading table {width:100%; border-collapse:collapse; margin:8px 0; font-size:inherit}
+  #report-chart-zoom .zoom-reading th, #report-chart-zoom .zoom-reading td {padding:4px 2px; text-align:right; font-variant-numeric:tabular-nums; border-bottom:1px solid #e4e9ee; white-space:normal}
+  #report-chart-zoom .zoom-reading th:first-child, #report-chart-zoom .zoom-reading td:first-child {text-align:left; overflow-wrap:anywhere}
+  #report-chart-zoom .zoom-reading select {max-width:100%; font:inherit}
+  #report-chart-zoom .zoom-read-position {margin:0 0 7px; font-variant-numeric:tabular-nums}
+  #report-chart-zoom .zoom-reading .trace-key {display:inline-block; width:15px; border-width:0; border-top-width:2px; margin-right:4px; vertical-align:middle}
+  #report-chart-zoom .zoom-panel select {max-width:36ch; font:inherit}
+  #report-chart-zoom .zoom-tools [hidden], #report-chart-zoom .zoom-reading[hidden] {display:none}
+  @media (max-width:680px) {
+    #report-chart-zoom .zoom-content {flex-direction:column}
+    #report-chart-zoom .zoom-reading {width:auto; max-height:28%; border-left:0; border-top:1px solid #d8e1e8}
+  }
+  @media print {#report-chart-zoom[open], .report-zoom-preview {display:none} #report-chart-zoom::backdrop {background:transparent}}
+</style>
+<dialog id="report-chart-zoom" aria-labelledby="report-zoom-title">
+  <header><strong id="report-zoom-title">图表局部放大</strong><button type="button" data-action="close">关闭</button></header>
+  <div class="zoom-tools" role="group" aria-label="图表缩放">
+    <button type="button" data-action="select" aria-pressed="true">框选放大</button>
+    <button type="button" data-action="pan" aria-pressed="false">平移</button>
+    <button type="button" data-action="out" aria-label="缩小">−</button>
+    <output>100%</output>
+    <button type="button" data-action="in" aria-label="放大">＋</button>
+    <button type="button" data-action="reset">复位</button>
+    <label class="zoom-panel" hidden>子图 <select aria-label="选择子图"></select></label>
+    <span class="zoom-hint"></span>
+  </div>
+  <div class="zoom-legend"></div>
+  <div class="zoom-content">
+  <svg class="zoom-stage" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="图表局部视图">
+    <image x="0" y="0"></image>
+    <g class="zoom-data-layer"></g>
+    <g class="zoom-cursor" pointer-events="none"></g>
+    <rect class="zoom-selection" visibility="hidden" fill="#126bb0" fill-opacity=".14" stroke="#126bb0" stroke-width="1.5" vector-effect="non-scaling-stroke"></rect>
+  </svg>
+  <aside class="zoom-reading" hidden aria-label="同位置曲线读数">
+    <p class="zoom-read-position"></p>
+    <label>差值参考 <select class="zoom-reference" aria-label="差值参考曲线"></select></label>
+    <table class="zoom-readouts"><thead><tr><th>曲线</th><th>读数</th><th>与参考差</th></tr></thead><tbody></tbody></table>
+    <small>线段内按同一横坐标线性插值，缺口不取值。点击绘图区可固定或解除读数。</small>
+  </aside>
+  </div>
+</dialog>
+<script>
+(() => {
+    "use strict";
+    const dialog = document.getElementById("report-chart-zoom");
+    const stage = dialog.querySelector(".zoom-stage"), picture = stage.querySelector("image");
+    const box = stage.querySelector("rect"), legend = dialog.querySelector(".zoom-legend");
+    const hint = dialog.querySelector(".zoom-hint"), percent = dialog.querySelector("output");
+    const button = action => dialog.querySelector('[data-action="' + action + '"]');
+    const maxZoom = 32;
+    const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+    let sourceSize, centerX, centerY, zoom = 1, mode, drag, opener, generation = 0;
+
+    const ns = "http://www.w3.org/2000/svg";
+    function svgNode(parent, tag, attrs, text) {
+        const node = document.createElementNS(ns, tag);
+        for (const [k,v] of Object.entries(attrs)) node.setAttribute(k, v);
+        if (text !== undefined) node.textContent = text;
+        parent.append(node);
+        return node;
+    }
+    function axisTicks(low, high, target) {
+        const rough = (high-low)/target, base = 10**Math.floor(Math.log10(rough));
+        const step = ([1,2,2.5,5,10].find(n => n*base >= rough) || 10)*base;
+        const first = Math.ceil(low/step-1e-10), last = Math.floor(high/step+1e-10);
+        return Array.from({length:Math.max(0,Math.min(100,last-first+1))}, (_,i) =>
+            Number(((first+i)*step).toPrecision(12)));
+    }
+    function span(limit, low, high) {
+        if (Array.isArray(limit) && limit.length === 2 && limit.every(Number.isFinite) && limit[1] > limit[0])
+            return limit.slice();
+        const pad = high > low ? (high-low)*.035 : Math.max(1,Math.abs(low)*.02);
+        return [low-pad,high+pad];
+    }
+    function interval(low, high, bounds) {
+        const total = bounds[1]-bounds[0], width = clamp(high-low, total/1e5, total);
+        const start = clamp((low+high-width)/2, bounds[0],bounds[1]-width);
+        return [start,start+width];
+    }
+    function traceData(t) {
+        return {...t, points:(t.points || []).map(p => Array.isArray(p)
+            ? {x:p[0],y:p[1],joined:p[2] !== false,label:p[3]} : p || {})};
+    }
+    function plotPanels(data, speeds) {
+        const panels=[];
+        for (const p of data.panels || [data]) {
+            const traces=(p.traces || []).filter(t => !speeds.size || t.speed == null || speeds.has(+t.speed))
+                .map(traceData).filter(t => t.points.some(v => Number.isFinite(v.x) && Number.isFinite(v.y)));
+            if (!traces.length) continue;
+            let left=Infinity, right=-Infinity, top=-Infinity, bottom=Infinity;
+            for (const t of traces) for (const v of t.points) {
+                if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+                left=Math.min(left,v.x); right=Math.max(right,v.x);
+                bottom=Math.min(bottom,v.y); top=Math.max(top,v.y);
+            }
+            panels.push({...p,traces,xlim:span(p.xlim,left,right),ylim:span(p.ylim,bottom,top)});
+        }
+        return panels;
+    }
+    function valuesAt(points, at, tol) {
+        const values=[];
+        let prev;
+        for (const p of points) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { prev=null; continue; }
+            if (Math.abs(p.x-at) <= tol) values.push(p.y);
+            else if (prev && p.joined !== false && at > Math.min(prev.x,p.x)+tol && at < Math.max(prev.x,p.x)-tol)
+                values.push(prev.y+(p.y-prev.y)*(at-prev.x)/(p.x-prev.x));
+            prev=p;
+        }
+        return [...new Set(values.map(v=>Number(v.toPrecision(13))))];
+    }
+    function reading(value) {
+        return Number(value.toPrecision(9)).toString();
+    }
+    class DataView {
+        constructor() {
+            this.layer=stage.querySelector(".zoom-data-layer");
+            this.cursor=stage.querySelector(".zoom-cursor");
+            this.aside=dialog.querySelector(".zoom-reading");
+            this.panelLabel=dialog.querySelector(".zoom-panel");
+            this.combo=this.panelLabel.querySelector("select");
+            this.reference=dialog.querySelector(".zoom-reference");
+            this.rows=dialog.querySelector(".zoom-readouts tbody");
+            this.positionLabel=dialog.querySelector(".zoom-read-position");
+            this.combo.onchange=()=>this.choose(+this.combo.value);
+            this.reference.onchange=()=>this.drawProbe();
+        }
+        open(data,source) {
+            const selected=new Set((source.dataset.reportSpeeds || "").split(",").filter(Boolean).map(Number));
+            this.panels=plotPanels(data,selected);
+            if (!this.panels.length) return false;
+            this.combo.replaceChildren(...this.panels.map((p,i)=>new Option(p.title || "子图 "+(i+1),i)));
+            this.panelLabel.hidden=this.panels.length < 2;
+            this.aside.hidden=false;
+            this.active=true;
+            stage.dataset.view="data";
+            this.choose(0);
+            return true;
+        }
+        choose(index) {
+            this.panel=this.panels[index];
+            this.samplePoints=[];
+            this.annotations=this.panel.traces.map(t=>{
+                const points=t.points.filter(p=>Number.isFinite(p.x) && Number.isFinite(p.y));
+                // Unconnected markers and vertical error bars share exact sampled abscissas.
+                const discrete=t.points.every((p,i)=>!i || !Number.isFinite(p.x) || !Number.isFinite(t.points[i-1].x)
+                    || p.joined===false || p.x===t.points[i-1].x);
+                if (discrete) for (const p of points) this.samplePoints.push(p);
+                return points.filter(p=>p.label);
+            });
+            this.reference.replaceChildren(...this.panel.traces.map((t,i)=>new Option(t.label,i)));
+            this.rows.replaceChildren();
+            this.readCells=this.panel.traces.map(t=>{
+                const row=this.rows.insertRow();
+                row.dataset.series=t.label;
+                const key=document.createElement("span");
+                key.className="trace-key";
+                key.style.borderColor=t.color || "#24628b";
+                key.style.borderTopStyle=t.dashed ? "dashed" : "solid";
+                const annotation=document.createElement("small");
+                annotation.style.display="block";
+                row.insertCell().append(key,document.createTextNode(t.label),annotation);
+                return [row.insertCell(),row.insertCell(),annotation];
+            });
+            this.pinned=false;
+            this.probeX=null;
+            this.reset();
+        }
+        close() {
+            this.finishDrag();
+            this.active=false;
+            this.layer.replaceChildren();
+            this.cursor.replaceChildren();
+            this.aside.hidden=true;
+            this.panelLabel.hidden=true;
+            this.panel=this.panels=null;
+            this.samplePoints=this.annotations=this.readCells=[];
+            this.rows.replaceChildren();
+            delete stage.dataset.view;
+            for (const key of ["xMin","xMax","yMin","yMax"]) delete stage.dataset[key];
+        }
+        reset() {
+            this.x=this.panel.xlim.slice();
+            this.y=this.panel.ylim.slice();
+            this.pinned=false;
+            this.probeX=null;
+            this.paint();
+        }
+        paint() {
+            if (!this.active || !stage.clientWidth || !stage.clientHeight) return;
+            const w=stage.clientWidth,h=stage.clientHeight;
+            stage.setAttribute("viewBox", "0 0 "+w+" "+h);
+            const xmin=this.x[0],xmax=this.x[1],ymin=this.y[0],ymax=this.y[1];
+            stage.dataset.xMin=xmin; stage.dataset.xMax=xmax;stage.dataset.yMin=ymin;stage.dataset.yMax=ymax;
+            const ticksY=axisTicks(ymin,ymax,Math.max(2, Math.min(12,Math.floor((h-65)/40))));
+            const left=clamp(26+Math.max(3,...ticksY.map(v=>String(v).length))*7,48,Math.min(135,w*.35));
+            this.area={left,top:14,right:Math.max(left+1,w-24),bottom:Math.max(15,h-50)};
+            const a=this.area,ly=this.layer;
+            ly.replaceChildren();
+            const defs=svgNode(ly,"defs",{}), clip=svgNode(defs,"clipPath",{id:"report-data-zoom-clip"});
+            const border={x:a.left,y:a.top,width:a.right-a.left,height:a.bottom-a.top};
+            svgNode(clip,"rect",border);
+            const ticksX=axisTicks(xmin,xmax,Math.max(2,Math.min(14,Math.floor((a.right-left)/70))));
+            for (const v of ticksX) {
+                const x=this.px(v);
+                svgNode(ly,"line",{x1:x,x2:x,y1:a.top,y2:a.bottom,stroke:"#e3e8ec"});
+                svgNode(ly,"text",{x,y:a.bottom+17,"text-anchor":"middle","font-size":12,class:"zoom-x-tick"},v);
+            }
+            for (const v of ticksY) {
+                const y=this.py(v);
+                svgNode(ly,"line",{x1:left,x2:a.right,y1:y,y2:y,stroke:"#e3e8ec"});
+                svgNode(ly,"text",{x:left-7,y:y+4,"text-anchor":"end","font-size":12,class:"zoom-y-tick"},v);
+            }
+            svgNode(ly,"rect",{...border,fill:"none",stroke:"#8294a4",class:"zoom-plot-border"});
+            svgNode(ly,"text",{x:(left+a.right)/2,y:h-7,"text-anchor":"middle","font-size":14},this.panel.xlabel || "");
+            svgNode(ly,"text",{transform:"translate(15 "+((a.top+a.bottom)/2)+") rotate(-90)","text-anchor":"middle","font-size":14},this.panel.ylabel || "");
+            const graph=svgNode(ly,"g",{"clip-path":"url(#report-data-zoom-clip)"});
+            if (this.panel.zero && ymin<=0 && ymax>=0)
+                svgNode(graph,"line",{x1:left,x2:a.right,y1:this.py(0),y2:this.py(0),stroke:"#c32b28","stroke-width":1.5});
+            for (const t of this.panel.traces) this.drawTrace(graph,t);
+            const sx=(this.panel.xlim[1]-this.panel.xlim[0])/(xmax-xmin);
+            const sy=(this.panel.ylim[1]-this.panel.ylim[0])/(ymax-ymin);
+            const pc=f=>Math.round(f*100)+"%";
+            percent.value=pc(sx)===pc(sy)?pc(sx):"X "+pc(sx)+" · Y "+pc(sy);
+            button("out").disabled=button("reset").disabled=sx<=1.000000001 && sy<=1.000000001;
+            button("in").disabled=sx>=99999 && sy>=99999;
+            this.drawProbe();
+        }
+        px(v) {return this.area.left+(v-this.x[0])/(this.x[1]-this.x[0])*(this.area.right-this.area.left);}
+        py(v) {return this.area.bottom-(v-this.y[0])/(this.y[1]-this.y[0])*(this.area.bottom-this.area.top);}
+        xy(p) {
+            const a=this.area;
+            return {x:this.x[0]+(p.x-a.left)/(a.right-a.left)*(this.x[1]-this.x[0]),
+                y:this.y[0]+(a.bottom-p.y)/(a.bottom-a.top)*(this.y[1]-this.y[0])};
+        }
+        inside(p) {
+            const a=this.area;
+            return a && p.x>=a.left && p.x<=a.right && p.y>=a.top && p.y<=a.bottom;
+        }
+        drawTrace(parent,t) {
+            const g=svgNode(parent,"g",{"data-series":t.label}), [xmin,xmax]=this.x,[ymin,ymax]=this.y;
+            const strokes=[], markers=[];
+            let prev=null,connected=false;
+            const pen=p=>this.px(p.x).toFixed(3)+" "+this.py(p.y).toFixed(3);
+            for (const p of t.points) {
+                if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {prev=null;connected=false;continue;}
+                if (prev && p.joined!==false && Math.max(prev.x,p.x)>=xmin && Math.min(prev.x,p.x)<=xmax &&
+                        Math.max(prev.y,p.y)>=ymin && Math.min(prev.y,p.y)<=ymax) {
+                    if (!connected) strokes.push("M"+pen(prev));
+                    strokes.push("L"+pen(p));
+                    connected=true;
+                } else connected=false;
+                if (t.marker && p.x>=xmin && p.x<=xmax && p.y>=ymin && p.y<=ymax)
+                    markers.push("M"+pen(p)+(t.marker==="triangle"?"m0 -3l3 5h-6z":t.marker==="triangle-down"?"m0 3l3 -5h-6z":t.marker==="diamond"?"m0 -3l3 3l-3 3l-3 -3z":
+                        "m-1.65 0a1.65 1.65 0 1 0 3.3 0a1.65 1.65 0 1 0 -3.3 0"));
+                prev=p;
+            }
+            const color=t.color || "#24628b";
+            svgNode(g,"path",{class:"zoom-line",d:strokes.join(" "),fill:"none",stroke:color,"stroke-width":1.7,
+                "stroke-dasharray":t.dashed?"7 4":"none","vector-effect":"non-scaling-stroke"});
+            if (markers.length) svgNode(g,"path",{d:markers.join(" "),fill:color});
+        }
+        setDomains(x,y) {
+            this.x=interval(x[0],x[1],this.panel.xlim);
+            this.y=interval(y[0],y[1],this.panel.ylim);
+            this.paint();
+        }
+        zoom(factor,p) {
+            const at=p?this.xy(p):{x:(this.x[0]+this.x[1])/2,y:(this.y[0]+this.y[1])/2};
+            this.setDomains(this.x.map(v=>at.x+(v-at.x)/factor),this.y.map(v=>at.y+(v-at.y)/factor));
+        }
+        nudge(dx,dy) {
+            this.setDomains(this.x.map(v=>v+dx*(this.x[1]-this.x[0])),this.y.map(v=>v+dy*(this.y[1]-this.y[0])));
+        }
+        probeAt(p) {
+            const at=this.xy(p).x;
+            let x=at, nearest=4.001;
+            for (const v of this.samplePoints) {
+                if (v.x<this.x[0] || v.x>this.x[1]) continue;
+                const dx=Math.abs(this.px(v.x)-p.x);
+                if (dx<nearest) {nearest=dx; x=v.x;}
+            }
+            return x;
+        }
+        drawProbe() {
+            this.cursor.replaceChildren();
+            const at=this.probeX;
+            const show=Number.isFinite(at) && at>=this.x[0] && at<=this.x[1];
+            this.positionLabel.textContent=show ? (this.pinned?"已固定 ":"横坐标 ")+reading(at)+" "+(this.panel.xUnit||"") :
+                "移动指针查看同一横坐标的读数";
+            const tol=Math.max(Math.abs(at||0)*Number.EPSILON*8,(this.x[1]-this.x[0])*1e-11);
+            const lists=this.panel.traces.map(t=>show?valuesAt(t.points,at,tol):[]);
+            const reference=lists[this.reference.selectedIndex] || [];
+            const x=show?this.px(at):0;
+            if (show) svgNode(this.cursor,"line",{x1:x,x2:x,y1:this.area.top,y2:this.area.bottom,stroke:"#5b6671",
+                "stroke-width":1,"stroke-dasharray":"3 3"});
+            lists.forEach((vals,i)=>{
+                const labels=show ? this.annotations[i].filter(p=>Math.abs(p.x-at)<=tol)
+                    .map(p=>vals.length>1 ? p.label+" ("+reading(p.y)+")" : p.label) : [];
+                this.readCells[i][2].textContent=labels.join(" / ");
+                this.readCells[i][0].textContent=vals.length?vals.map(reading).join(" / "):"—";
+                this.readCells[i][1].textContent=reference.length===1 && vals.length===1 ? reading(vals[0]-reference[0]) : "—";
+                for (const v of vals) if (v>=this.y[0] && v<=this.y[1])
+                    svgNode(this.cursor,"circle",{cx:x,cy:this.py(v),r:3,stroke:this.panel.traces[i].color||"#24628b",fill:"white"});
+            });
+            const unit=this.panel.yUnit;
+            dialog.querySelector(".zoom-readouts th:nth-child(2)").textContent=unit?"读数 / "+unit:"读数";
+        }
+        start(event) {
+            const p=position(event);
+            if (this.drag || event.button!==0 || !this.inside(p)) return;
+            this.drag={id:event.pointerId,p,x:this.x.slice(),y:this.y.slice()};
+            stage.setPointerCapture(event.pointerId);
+            event.preventDefault();
+        }
+        move(event) {
+            const p=position(event), d=this.drag;
+            if (!d) {
+                if (!this.pinned) {this.probeX=this.inside(p)?this.probeAt(p):null;this.drawProbe();}
+                return;
+            }
+            if (d.id!==event.pointerId) return;
+            if (mode==="pan") {
+                const dx=(d.p.x-p.x)/(this.area.right-this.area.left)*(d.x[1]-d.x[0]);
+                const dy=(p.y-d.p.y)/(this.area.bottom-this.area.top)*(d.y[1]-d.y[0]);
+                this.setDomains(d.x.map(v=>v+dx),d.y.map(v=>v+dy));
+            } else {
+                p.x=clamp(p.x,this.area.left,this.area.right);p.y=clamp(p.y,this.area.top,this.area.bottom);
+                box.setAttribute("x",Math.min(p.x,d.p.x));box.setAttribute("y",Math.min(p.y,d.p.y));
+                box.setAttribute("width",Math.abs(p.x-d.p.x));box.setAttribute("height",Math.abs(p.y-d.p.y));
+                box.setAttribute("visibility","visible");
+            }
+        }
+        finishDrag() {
+            const d=this.drag;
+            if (!d) return;
+            this.drag=null;box.setAttribute("visibility","hidden");
+            if (stage.hasPointerCapture(d.id)) stage.releasePointerCapture(d.id);
+        }
+        end(event) {
+            const d=this.drag;
+            if (!d || d.id!==event.pointerId) return;
+            const p=position(event);
+            p.x=clamp(p.x,this.area.left,this.area.right);p.y=clamp(p.y,this.area.top,this.area.bottom);
+            const dx=Math.abs(p.x-d.p.x),dy=Math.abs(p.y-d.p.y);
+            this.finishDrag();
+            if (dx<5 && dy<5) {this.probeX=this.probeAt(p);this.pinned=!this.pinned;this.drawProbe();return;}
+            if (mode!=="select") return;
+            const a=this.xy(d.p),b=this.xy(p);
+            this.setDomains(dx>=5?[Math.min(a.x,b.x),Math.max(a.x,b.x)]:this.x,
+                            dy>=5?[Math.min(a.y,b.y),Math.max(a.y,b.y)]:this.y);
+        }
+    }
+    const dataView=new DataView();
+
+    function setMode(value) {
+        mode = value;
+        stage.dataset.mode = value;
+        button("select").setAttribute("aria-pressed", String(mode === "select"));
+        button("pan").setAttribute("aria-pressed", String(mode === "pan"));
+    }
+    function unitsPerPixel() {
+        return Math.max(sourceSize.w / stage.clientWidth, sourceSize.h / stage.clientHeight) / zoom;
+    }
+    function paint() {
+        if (dataView.active) {dataView.paint(); return;}
+        if (!dialog.open || !sourceSize || !stage.clientWidth || !stage.clientHeight) return;
+        const units = unitsPerPixel(), w = stage.clientWidth * units, h = stage.clientHeight * units;
+        centerX = w >= sourceSize.w ? sourceSize.w / 2 : clamp(centerX, w / 2, sourceSize.w - w / 2);
+        centerY = h >= sourceSize.h ? sourceSize.h / 2 : clamp(centerY, h / 2, sourceSize.h - h / 2);
+        stage.setAttribute("viewBox", [centerX - w / 2, centerY - h / 2, w, h].join(" "));
+        percent.value = Math.round(zoom * 100) + "%";
+        button("out").disabled = button("reset").disabled = zoom === 1;
+        button("in").disabled = zoom === maxZoom;
+    }
+    function fit() {
+        if (dataView.active) {dataView.reset(); return;}
+        if (!sourceSize) return;
+        zoom = 1;
+        centerX = sourceSize.w / 2;
+        centerY = sourceSize.h / 2;
+        paint();
+    }
+    function position(event) {
+        return new DOMPoint(event.clientX, event.clientY).matrixTransform(stage.getScreenCTM().inverse());
+    }
+    function zoomAt(factor, anchor) {
+        if (dataView.active) {dataView.zoom(factor, anchor); return;}
+        if (!sourceSize) return;
+        anchor ||= {x:centerX, y:centerY};
+        const next = clamp(zoom * factor, 1, maxZoom);
+        centerX = anchor.x + (centerX - anchor.x) * zoom / next;
+        centerY = anchor.y + (centerY - anchor.y) * zoom / next;
+        zoom = next;
+        paint();
+    }
+    function endDrag() {
+        if (!drag) return;
+        const pointer = drag.id;
+        drag = null;
+        box.setAttribute("visibility", "hidden");
+        if (stage.hasPointerCapture(pointer)) stage.releasePointerCapture(pointer);
+    }
+    function selection(end) {
+        const x = clamp(end.x, 0, sourceSize.w), y = clamp(end.y, 0, sourceSize.h);
+        return {x:Math.min(drag.start.x, x), y:Math.min(drag.start.y, y),
+                width:Math.abs(drag.start.x - x), height:Math.abs(drag.start.y - y)};
+    }
+    stage.addEventListener("pointerdown", event => {
+        if (dataView.active) {dataView.start(event);return;}
+        if (!sourceSize || event.button !== 0 || drag) return;
+        const start = position(event);
+        if (mode === "select" && (start.x < 0 || start.x > sourceSize.w || start.y < 0 || start.y > sourceSize.h)) return;
+        drag = {id:event.pointerId, start, screenX:event.clientX, screenY:event.clientY, centerX, centerY};
+        stage.setPointerCapture(event.pointerId);
+        event.preventDefault();
+    });
+    stage.addEventListener("pointermove", event => {
+        if (dataView.active) {dataView.move(event);return;}
+        if (!drag || drag.id !== event.pointerId) return;
+        if (mode === "pan") {
+            const units = unitsPerPixel();
+            centerX = drag.centerX - (event.clientX - drag.screenX) * units;
+            centerY = drag.centerY - (event.clientY - drag.screenY) * units;
+            paint();
+        } else {
+            const region = selection(position(event));
+            for (const [name, value] of Object.entries(region)) box.setAttribute(name, value);
+            box.setAttribute("visibility", "visible");
+        }
+    });
+    stage.addEventListener("pointerup", event => {
+        if (dataView.active) {dataView.end(event);return;}
+        if (!drag || drag.id !== event.pointerId) return;
+        if (mode === "select") {
+            const region = selection(position(event)), current = stage.viewBox.baseVal;
+            if (Math.max(region.width, region.height) >= 5 * unitsPerPixel()) {
+                const factor = Math.min(current.width / region.width, current.height / region.height);
+                zoom = clamp(zoom * factor, 1, maxZoom);
+                centerX = region.x + region.width / 2;
+                centerY = region.y + region.height / 2;
+                paint();
+            }
+        }
+        endDrag();
+    });
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+        stage.addEventListener(type, event => {
+            if (dataView.drag?.id === event.pointerId) dataView.finishDrag();
+            if (drag && drag.id === event.pointerId) endDrag();
+        });
+    }
+    stage.addEventListener("wheel", event => {
+        if ((!sourceSize && !dataView.active) || drag || dataView.drag || !event.deltaY) return;
+        if (dataView.active && !dataView.inside(position(event))) return;
+        event.preventDefault();
+        const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1);
+        zoomAt(Math.exp(-clamp(pixels, -500, 500) * .0025), position(event));
+    }, {passive:false});
+    new ResizeObserver(paint).observe(stage);
+    button("close").onclick = () => dialog.close();
+    button("select").onclick = () => setMode("select");
+    button("pan").onclick = () => setMode("pan");
+    button("in").onclick = () => zoomAt(1.5);
+    button("out").onclick = () => zoomAt(1 / 1.5);
+    button("reset").onclick = fit;
+    dialog.addEventListener("keydown", event => {
+        if ((!sourceSize && !dataView.active) || drag || dataView.drag || event.ctrlKey || event.metaKey || event.altKey
+                || event.target.closest("select")) return;
+        if (dataView.active && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)) {
+            const [dx,dy]={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[event.key];
+            dataView.nudge(dx,dy);event.preventDefault();return;
+        }
+        const view = stage.viewBox.baseVal;
+        switch (event.key) {
+            case "+": case "=": zoomAt(1.5); break;
+            case "-": zoomAt(1 / 1.5); break;
+            case "0": fit(); break;
+            case "ArrowLeft": centerX -= view.width / 10; paint(); break;
+            case "ArrowRight": centerX += view.width / 10; paint(); break;
+            case "ArrowUp": centerY -= view.height / 10; paint(); break;
+            case "ArrowDown": centerY += view.height / 10; paint(); break;
+            default: return;
+        }
+        event.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+        generation++;
+        dataView.close();
+        endDrag();
+        sourceSize = null;
+        picture.removeAttribute("href");
+        if (opener && opener.isConnected) opener.focus({preventScroll:true});
+    });
+
+    function chartName(source) {
+        if (source.localName === "a") {
+            const positionLabel = source.closest("p")?.querySelector("b")?.textContent;
+            return [positionLabel, source.textContent.trim()].filter(Boolean).join(" · ");
+        }
+        return source.closest("figure")?.querySelector("figcaption")?.textContent ||
+               source.getAttribute("alt") || source.getAttribute("aria-label") || "图表";
+    }
+    async function chartImage(source) {
+        if (source.localName === "svg") {
+            const bounds = source.viewBox.baseVal;
+            const w = bounds.width || source.clientWidth, h = bounds.height || source.clientHeight;
+            if (!w || !h) throw new Error("empty plot");
+            const svg = source.cloneNode(true);
+            svg.removeAttribute("style");
+            svg.setAttribute("width", w);
+            svg.setAttribute("height", h);
+            svg.style.fontFamily = getComputedStyle(source).fontFamily;
+            const xml = new XMLSerializer().serializeToString(svg);
+            return {w, h, uri:"data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml)};
+        }
+        const image = source.localName === "img" ? source : new Image();
+        if (source.localName === "a") image.src = source.href;
+        if (!image.naturalWidth || !image.naturalHeight) await image.decode();
+        return {w:image.naturalWidth, h:image.naturalHeight, uri:image.currentSrc || image.src};
+    }
+    async function openChart(source, trigger) {
+        const token = ++generation;
+        opener = trigger;
+        const forcePanel = source.closest(".force-view");
+        const title = forcePanel?.querySelector("#force-view-title")?.textContent;
+        document.getElementById("report-zoom-title").textContent = [title,chartName(source)].filter(Boolean).join(" · ");
+        const key = forcePanel?.querySelector(source.id === "aligned-hall-adc" ? "#force-hall-legend" : "#force-legend");
+        legend.replaceChildren(...(key ? Array.from(key.children, item => item.cloneNode(true)) : []));
+        sourceSize = null;
+        dataView.close();
+        picture.removeAttribute("href");
+        hint.textContent = "正在载入图表…";
+        percent.value = "";
+        for (const control of dialog.querySelectorAll(".zoom-tools button")) control.disabled = true;
+        setMode("select");
+        dialog.showModal();
+        try {
+            const embedded=source.dataset.reportPlot && document.getElementById(source.dataset.reportPlot);
+            const data=source.reportPlot || (embedded && JSON.parse(embedded.textContent));
+            if (data && dataView.open(data,source)) {
+                hint.textContent = "拖框选择坐标范围，滚轮缩放。";
+                for (const control of dialog.querySelectorAll(".zoom-tools button")) control.disabled = false;
+                dataView.paint();
+                return;
+            }
+            stage.dataset.view="image";
+            const image = await chartImage(source);
+            if (!dialog.open || token !== generation) return;
+            if (!(image.w > 0 && image.h > 0)) throw new Error("empty image");
+            sourceSize = image;
+            picture.setAttribute("width", image.w);
+            picture.setAttribute("height", image.h);
+            picture.setAttribute("href", image.uri);
+            hint.textContent = "原图预览：拖框或滚轮缩放。";
+            for (const control of dialog.querySelectorAll(".zoom-tools button")) control.disabled = false;
+            fit();
+        } catch {
+            if (dialog.open && token === generation) hint.textContent = "图表未能载入。";
+        }
+    }
+    for (const section of document.querySelectorAll("section")) {
+        const embedded = new Set();
+        for (const chart of section.querySelectorAll("img, svg")) {
+            if (chart.ownerSVGElement || chart.hasAttribute("data-zoom-chart")) continue;
+            if (chart.localName === "img") embedded.add(chart.getAttribute("src"));
+            chart.setAttribute("data-zoom-chart", "");
+            chart.setAttribute("tabindex", "0");
+            chart.setAttribute("aria-haspopup", "dialog");
+            chart.setAttribute("role", "button");
+            chart.setAttribute("title", "点击图表可局部放大");
+            if (!chart.hasAttribute("aria-label")) chart.setAttribute("aria-label", chartName(chart) + "，局部放大");
+            chart.addEventListener("click", () => openChart(chart, chart));
+            chart.addEventListener("keydown", event => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openChart(chart, chart);
+                }
+            });
+        }
+        const modelsByFile = new Map(Array.from(section.querySelectorAll("img[data-plot-key][data-report-plot]"),
+            img => [img.dataset.plotKey, img.dataset.reportPlot]));
+        for (const link of section.querySelectorAll("a[download]")) {
+            const href = link.getAttribute("href") || "";
+            if (!href.startsWith("data:image/") || embedded.has(href)) continue;
+            const model = modelsByFile.get(link.dataset.plotKey);
+            if (model) link.dataset.reportPlot = model;
+            const preview = document.createElement("button");
+            preview.type = "button";
+            preview.className = "report-zoom-preview";
+            preview.textContent = "放大";
+            preview.setAttribute("aria-label", "放大查看" + chartName(link));
+            preview.setAttribute("aria-haspopup", "dialog");
+            link.after(preview);
+            preview.addEventListener("click", () => openChart(link, preview));
+        }
+    }
+})();
+</script>

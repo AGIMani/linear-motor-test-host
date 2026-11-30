@@ -1,0 +1,50 @@
+{
+  "built_utc": "2026-10-26T08:57:13.810870+00:00",
+  "purpose": "Primary project: 0x206 direct timer CCR, both loops disabled, guarded readback/watchdog; no programming performed",
+  "sources": {
+    "User\\App\\Src\\app_current_loop.c": "59f682abb62f267abfcef1c4d20922f694a7deb30c9686b04d21ce116b556910",
+    "User\\App\\Src\\app_motor_bridge.c": "a9f600296af80b986523d1e74ef91d30599602c689df3cc616b522ffc36ddd19",
+    "User\\App\\Inc\\app_motor_bridge.h": "076cd568410c8c24740ea8b893698197fdc9b5a191607b880d408df2ea41a076",
+    "User\\App\\Src\\app_can_protocol.c": "b91acc75a4fc28ce57e9dd952b68d3108da51a1e38741e321a3d24ffe348184d",
+    "User\\App\\Src\\app_pos_loop.c": "826fabfa6eebd1bedfd1356b14cf710e9b655423cbae2acc1bd50ddc9f2d9eeb",
+    "User\\App\\Src\\app_isr.c": "15fafe9c3d4f615740e40709d9c7f3914efa237a481cb5efec8b9c087a6a323b"
+  },
+  "targets": [
+    {
+      "target": "LinearMotor",
+      "binary": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\MDK-ARM\\bin\\LinearMotorA.bin",
+      "size": 52536,
+      "sha256": "55f33ae45c0ab42605d54c221e30335fd807d0d4f14e069db202c6b50ea0d81b",
+      "errors": 0,
+      "warnings": 0,
+      "log": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\tools\\build_direct_pwm_A.log"
+    },
+    {
+      "target": "LinearMotorB",
+      "binary": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\MDK-ARM\\bin\\LinearMotorB.bin",
+      "size": 52536,
+      "sha256": "1dd389e79e30dee3ba74d2d94b4eff789d8d9a71b67d5af2156ed3968419bfe5",
+      "errors": 0,
+      "warnings": 0,
+      "log": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\tools\\build_direct_pwm_B.log"
+    },
+    {
+      "target": "LinearMotorA_S",
+      "binary": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\MDK-ARM\\bin\\LinearMotorA_S.bin",
+      "size": 51640,
+      "sha256": "46cc488931b760e7a960491c574a34e8689496cb9fd02631fd334c06f6d66aee",
+      "errors": 0,
+      "warnings": 0,
+      "log": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\tools\\build_direct_pwm_A_S.log"
+    },
+    {
+      "target": "LinearMotorB_S",
+      "binary": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\MDK-ARM\\bin\\LinearMotorB_S.bin",
+      "size": 51640,
+      "sha256": "ccfe2114fe8f7f2eb4bbe3a15ce6285f4974cc06999be67f7b92134e4ed8e875",
+      "errors": 0,
+      "warnings": 0,
+      "log": "E:\\yfj\\DXSS\\Linear_Motor_Ctrl_A32-main-V2\\Linear_Motor_Ctrl_A32-main\\tools\\build_direct_pwm_B_S.log"
+    }
+  ]
+}
