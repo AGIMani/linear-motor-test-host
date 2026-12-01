@@ -76,12 +76,27 @@ class LivePwmTests(unittest.TestCase):
             self.assertEqual(self.panel.captions[phase].get(), '')
         self.fixture.errors.assert_not_called()
 
+    def test_historical_register_banks_are_read_with_the_recorded_mapping(self):
+        from prod_phase_checkpoint import recorded_a_driver
+
+        rows = [self.row(phase, value) for phase in ('A', 'B') for value in (-700, 700)]
+        old = []
+        for row in rows:
+            sample = dict(row)
+            sample.pop('phase_a_driver')
+            for a, b in [('ccr_pa0', 'ccr_pa22'), ('ccr_pa1', 'ccr_pa25')]:
+                sample[a], sample[b] = row[b], row[a]
+            old.append(sample)
+        self.assertEqual(recorded_a_driver(old), 'DRV2')
+        self.assertEqual(analyze_pwm_current(old), analyze_pwm_current(rows))
+        self.assertEqual(recorded_a_driver(old + rows), 'mixed')
+
     def test_rejects_unconfirmed_nonintegral_and_invalid_current(self):
         valid = [self.row('A', -700), self.row('A', 700),
                  self.row('B', -700), self.row('B', 700)]
         invalid = [dict(valid[1], ccr_confirmed=False), dict(valid[1], target_ccr=-700),
                    dict(valid[1], sample_count=0), dict(valid[1], ia_A=float('nan')),
-                   dict(valid[1], ccr_pa22=4199.2), dict(valid[1], ccr_pa25=-1),
+                   dict(valid[1], ccr_pa0=4199.2), dict(valid[1], ccr_pa1=-1),
                    dict(valid[1], sample_count=1.5), dict(valid[1], ia_A=float('inf'))]
         points, fits = analyze_pwm_current(valid+invalid)
         self.assertEqual([x for x, _ in points['A']], [-700, 700])

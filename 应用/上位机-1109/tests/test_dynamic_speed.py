@@ -189,7 +189,7 @@ class SpeedUITests(unittest.TestCase):
                 self.assertEqual({r['actual_speed_mm_s'] for r in chart.series}, expected_speeds)
                 self.assertEqual(len([r for r in chart.series if r['name']]), 2*len(expected_speeds)+2)
                 self.assertEqual([r['name'].split(' · ')[0] for r in chart.series[:2]],
-                                 ['去程力（原始）', '回程力（原始）'])
+                                 ['去程力（对齐后）', '回程力（对齐后）'])
                 self.assertEqual({r['actual_speed_mm_s'] for r in chart.series[:2]}, {actual})
                 self.assertTrue(chart.include_zero)
                 self.assertEqual(chart.zero_color, ZERO_COLOR)

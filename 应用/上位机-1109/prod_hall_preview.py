@@ -24,6 +24,8 @@ def preview_point(point, samples, profile, force=None, *, current_limit=30., req
         # A display calculation must not turn a successfully committed point
         # into a failed acquisition or change the final validation rules.
         row['preview_error'] = str(exc)
+    if samples and samples[0].get('board_raw_position_mm') is not None:
+        row['board_raw_position_mm'] = float(samples[0]['board_raw_position_mm'])
     return row
 
 
@@ -83,7 +85,13 @@ def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
     anchor = next((row for row in usable if row['direction'] == 'outbound'), None)
     message = ('已记录回程霍尔，待零点→另一端的去程测点到达后统一拟合'
                if usable and anchor is None else '等待首个去程测点')
-    if anchor is not None:
+    if any('board_raw_position_mm' in row for row in usable):
+        for direction, label, color in [('outbound','去程',palette.force),('return','回程',palette.contrast)]:
+            series.append(dict(name=label+'实测误差', color=color, points=[
+                (float(r['magnetic_relative_mm']), r['board_raw_position_mm']-float(r['magnetic_relative_mm']))
+                for r in usable if r['direction']==direction and 'board_raw_position_mm' in r]))
+        message = '显示板端原始霍尔位置减磁栅真值；完整往返后生成 0.1 mm 表和回程验证'
+    elif anchor is not None:
         offset = float(anchor['source_hall_position_mm']) - float(anchor['magnetic_relative_mm'])
         for direction, label, color in [('outbound', '去程修正前', palette.force), ('return', '回程修正前', palette.contrast)]:
             series.append(dict(name=label, color=color, dash=(6, 3), points=[

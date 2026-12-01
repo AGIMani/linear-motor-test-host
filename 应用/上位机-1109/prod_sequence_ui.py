@@ -20,7 +20,7 @@ from prod_vector_scan import vector_scan_config
 COLORS = {'pending': '#8b97a5', 'active': '#c28a00', 'done': '#198754'}
 FIRMWARE_READBACK_MAX_AGE_S = 5.
 FIRMWARE_READBACK_MAX_FAILURES = 3
-NAMES = {'hall': '齿槽力·摩擦力\n与霍尔六参数', 'thrust': '八位置推力系数',
+NAMES = {'hall': '齿槽力·摩擦力\n与霍尔位置查表', 'thrust': '八位置推力系数',
          'phase_hall': '电流对霍尔影响', 'elec_alignment': '电角度标定、推力系数'}
 
 
@@ -1301,7 +1301,7 @@ class SequencePanel(AutoZeroPreparation):
                 raise ValueError('模拟记录与实机记录不能混用')
             existing = [TASKS[t] for t in ORDER if session and session.has_measurement(t)]
             if existing and not messagebox.askyesno('开始新一轮实验流程',
-                    '以下实验已有数据：\n'+'\n'.join(existing)+'\n\n本轮先测齿槽力、摩擦力与霍尔六参数，再测八矢量往返，最后测电流对霍尔影响。'
+                    '以下实验已有数据：\n'+'\n'.join(existing)+'\n\n本轮先测齿槽力、摩擦力与霍尔位置查表，再测八矢量往返，最后测电流对霍尔影响。'
                     '每项实际开始前将该项旧数据归档到“重要数据汇总/历史”。是否继续？',
                     parent=self, default=messagebox.NO): return
             if recipe != full_flow_recipe(self.recipe()) or channel != self.channel.get().strip():
@@ -1334,7 +1334,7 @@ class SequencePanel(AutoZeroPreparation):
             self._clear_vector_display()
             for task, checks in self.sequence_checks.items():
                 for index in range(len(checks)): self._sequence_check(task, index, False)
-            self.sequence_status.set('已开始完整流程，正在准备 1 mm/s 齿槽力、摩擦力与霍尔六参数测量。')
+            self.sequence_status.set('已开始完整流程，正在准备 1 mm/s 齿槽力、摩擦力与霍尔位置查表测量。')
             self.show_page(ORDER[0]); self._sequence_save_state(); self._sequence_render()
         except Exception as exc:
             self.notify(str(exc)); self.sequence_status.set(str(exc))

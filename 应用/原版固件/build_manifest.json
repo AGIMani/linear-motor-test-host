@@ -1,38 +1,66 @@
 {
   "kind": "original",
-  "built_utc": "原版构建时间未记录",
+  "built_utc": "2026-11-30T07:47:27.080099+00:00",
   "targets": [
     {
+      "target": "LinearMotor",
+      "version": "1.0.1.2",
+      "slot_bytes": 55296,
+      "free_bytes": 536,
+      "load_address": "0x8005000",
+      "reset_vector": "0x80052a5",
+      "sha256": "ce866a234d03291f7c8e812ed265df3915b2c8cb4a6ec58fc65d158d857c85cc",
+      "errors": 0,
+      "warnings": 0,
+      "log": "D:\\STM32cubeMXtest\\LinearMotorCodexWork\\2026-11-30\\production_hall_lut_01mm\\build_logs\\LinearMotor.log",
       "binary": "LinearMotorA.bin",
-      "size": 48864,
-      "sha256": "402a7bee035f0a6fe2aba1f00d23e338db3937663fd67c30d294a1cf14cedb18",
-      "errors": 0,
-      "version": "1.0.0.4",
-      "source": "保持原始固件文件"
+      "size": 54760,
+      "source": "V3 查表生产版"
     },
     {
+      "target": "LinearMotorB",
+      "version": "1.0.1.2",
+      "slot_bytes": 55296,
+      "free_bytes": 536,
+      "load_address": "0x8012800",
+      "reset_vector": "0x8012aa5",
+      "sha256": "12b48a872ae3330e6956117adc93367fca94730b3978d340dcdda4b29871c369",
+      "errors": 0,
+      "warnings": 0,
+      "log": "D:\\STM32cubeMXtest\\LinearMotorCodexWork\\2026-11-30\\production_hall_lut_01mm\\build_logs\\LinearMotorB.log",
       "binary": "LinearMotorB.bin",
-      "size": 48864,
-      "sha256": "36191acbb6783348fb9d1c5947be0dc1e36fe58392c2a344ee70b025d27a10d7",
-      "errors": 0,
-      "version": "1.0.0.4",
-      "source": "保持原始固件文件"
+      "size": 54760,
+      "source": "V3 查表生产版"
     },
     {
+      "target": "LinearMotorA_S",
+      "version": "1.1.1.2",
+      "slot_bytes": 55296,
+      "free_bytes": 624,
+      "load_address": "0x8005000",
+      "reset_vector": "0x80052a5",
+      "sha256": "28561403b45687ce814aa847670fc4a3ee9d630f9991b671456f318269d52a9c",
+      "errors": 0,
+      "warnings": 0,
+      "log": "D:\\STM32cubeMXtest\\LinearMotorCodexWork\\2026-11-30\\production_hall_lut_01mm\\build_logs\\LinearMotorA_S.log",
       "binary": "LinearMotorA_S.bin",
-      "size": 48800,
-      "sha256": "fe5a092df9a94de24a3fb60c1fc5f51c8c1b85550562142f11c45b464fb58b04",
-      "errors": 0,
-      "version": "1.1.0.4",
-      "source": "保持原始固件文件"
+      "size": 54672,
+      "source": "V3 查表生产版"
     },
     {
-      "binary": "LinearMotorB_S.bin",
-      "size": 48800,
-      "sha256": "b659f40ede5455112f04f5528dbfca0466f47a340d6b3b66577766bbd5ea866f",
+      "target": "LinearMotorB_S",
+      "version": "1.1.1.2",
+      "slot_bytes": 55296,
+      "free_bytes": 624,
+      "load_address": "0x8012800",
+      "reset_vector": "0x8012aa5",
+      "sha256": "1862bb49acda93fffb770078a4300a3e29e9db77f8d4f8ac11862f7308e703ce",
       "errors": 0,
-      "version": "1.1.0.4",
-      "source": "保持原始固件文件"
+      "warnings": 0,
+      "log": "D:\\STM32cubeMXtest\\LinearMotorCodexWork\\2026-11-30\\production_hall_lut_01mm\\build_logs\\LinearMotorB_S.log",
+      "binary": "LinearMotorB_S.bin",
+      "size": 54672,
+      "source": "V3 查表生产版"
     }
   ]
 }

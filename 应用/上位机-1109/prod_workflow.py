@@ -35,6 +35,19 @@ def validate_force_zero_resume(folder, current):
         raise ForceZeroMismatch('力置零基准与上次记录不一致，不能混合断点数据；请重新开始本项测量，已有记录保留')
 
 
+def uses_position_table(job):
+    """New workpieces use the table. A resumed legacy sweep keeps its original model."""
+    folder = Path(job.folder)
+    task_folder = folder.parent.parent if folder.parent.name == '分速度测量' else folder
+    if task_folder.name != '六参数数据' or (folder == task_folder and not job.resume):
+        return True
+    metadata = folder/'原始数据/config.json'
+    if metadata.is_file():
+        saved = json.loads(metadata.read_text(encoding='utf-8-sig'))['config']
+        return 'position_datum' in saved or 'position_zero_rad' in saved
+    return False
+
+
 def has_resume_setup(task, folder):
     # A stop before the vector worker's first instruction leaves an empty task directory.
     folder = Path(folder)
@@ -329,6 +342,11 @@ def finish_result(task, result):
         out, back = result['metrics']['outbound'], result['metrics']['return_validation']
         result['summary'] = (f"同工件坐标 · 去程拟合 RMSE {out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
                              f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
+        if result.get('position_lut'):
+            table = result['position_lut']
+            result['summary'] = (f"0.1 mm 查表 · {len(table['offset_um'])} 个节点 · 去程 RMSE "
+                                 f"{out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
+                                 f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
         if result.get('hall_partial_fit'):
             coverage = result.get('phase_coverage_cycles', {})
             result['summary'] += (
@@ -389,8 +407,8 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
         result['hall_fitted']=True
         result['hall_quality_valid']=result['quality_valid']
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        result=dict(hall_fitted=False,hall_quality_valid=False,notes=['霍尔六参数计算失败：'+str(exc)],
-                    summary='霍尔六参数无法拟合：'+str(exc))
+        result=dict(hall_fitted=False,hall_quality_valid=False,notes=['霍尔位置标定失败：'+str(exc)],
+                    summary='霍尔位置标定失败：'+str(exc))
         if skipped:
             result['summary'] += f'\n已跳过 {len(skipped)} 个测点；缺失点不参与拟合'
     result.update(skipped_count=len(skipped), skipped_points=skipped)
@@ -533,6 +551,14 @@ class RealMeasurements:
         # calibration (the small-motor board exceeds the legacy 0.03 rad gate).
         SourceHallPosition(profile, verify_board_angle=False).update(self.can.hall_history()[-1])
         cfg=self._config(recipe)
+        if uses_position_table(job):
+            proof = getattr(self.bench, 'position_datum', None)
+            info = self.can.position_info()
+            if (not proof or proof['node'] != recipe['motor_id'] or proof['reference_mm'] != self.bench.reference_mm
+                    or proof['axis_sign'] != self.bench.axis_sign or info['datum'] != proof['datum']
+                    or info['zero_rad'] != proof['zero_rad']):
+                raise ValueError('请移动到工件起点，重新设置并保存板端霍尔零点后再采集位置表')
+            cfg.update(position_datum=info['datum'], position_zero_rad=info['zero_rad'])
         # Keep the actual sensor settings for resumption and multi-speed comparisons.
         cfg['force_response'] = dict(version=1, filter=response['filter_active'],
                                      rate_raw=response['rate_raw'],
@@ -747,6 +773,8 @@ class SimMeasurements:
                  speed_mm_s=float(r['settings'].get('dynamic_force_speed_mm_s',1.)))
         from prod_dynamic_route import KEY, start_endpoint, starting_position
         cfg[KEY] = start_endpoint(r['settings'])
+        if uses_position_table(job):
+            cfg.update(position_datum=getattr(self, 'position_generation', 0x4C550001), position_zero_rad=0.)
         targets=dynamic_targets(cfg)
         cfg['planned_points']=len(targets)
         from bench_stepper import Mechanics
@@ -776,6 +804,19 @@ class SimMeasurements:
         metadata.update(capture_segment=segment, retained_points=completed)
         save_json(folder/'config.json', metadata)
         actual_pitch=p.pitch_mm*1.012
+        # Simulate the independent continuous Hall/scale acquisition between force triggers.
+        if 'position_datum' in cfg:
+            dense = []
+            legs = [('outbound', 0., r['end_mm']), ('return', r['end_mm'], 0.)]
+            if cfg[KEY] == 'end': legs.reverse()
+            for leg, start, end in legs:
+                n = max(2, math.ceil(abs(end-start)/.025))
+                for j in range(n+1):
+                    x = start + (end-start)*j/n
+                    angle = p.angle_sign*x*TWO_PI/actual_pitch
+                    raw = p.angle_sign*(angle+.004*math.sin(2*angle))*p.pitch_mm/TWO_PI
+                    dense.append(dict(direction=leg, raw_mm=raw, truth_mm=x, seq=len(dense)+1, t=len(dense)*.01))
+            csv_rows(folder/'position_lut_samples.csv', dense)
         capture_state='failed'
         try:
             for index,(cycle,direction,x) in enumerate(targets,1):
@@ -793,7 +834,7 @@ class SimMeasurements:
                     raw=p.angle_sign*angle*p.pitch_mm/TWO_PI
                     sample=dict(point_index=index,cycle=cycle,direction=direction,capture_segment=segment, sin_raw=p.sin_offset+p.sin_amplitude*math.sin(angle),
                                 cos_raw=p.cos_offset+p.cos_amplitude*math.cos(angle),source_hall_angle_rad=math.atan2(math.sin(angle),math.cos(angle)),
-                                source_hall_position_mm=raw,comparison_magnetic_mm=x,magnetic_relative_mm=x,
+                                source_hall_position_mm=raw,board_raw_position_mm=raw,comparison_magnetic_mm=x,magnetic_relative_mm=x,
                                 iq_meas=0.,iq_ref=0.,ia_counts=0,ib_counts=0)
                     group.append(sample);samples.append(sample)
                 point=dict(point_index=index,cycle=cycle,direction=direction,target_mm=x,magnetic_relative_mm=x,

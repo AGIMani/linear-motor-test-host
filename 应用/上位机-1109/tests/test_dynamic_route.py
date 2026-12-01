@@ -195,8 +195,7 @@ class RouteFittingTests(unittest.TestCase):
                         self.assertEqual(force[0]['direction'],'return' if mode=='end' else 'outbound')
                         self.assertEqual(force[-1]['direction'],'outbound' if mode=='end' else 'return')
                         summaries.append(job.result)
-                for key,value in summaries[0]['firmware_coefficients'].items():
-                    self.assertAlmostEqual(value,summaries[1]['firmware_coefficients'][key],places=5)
+                self.assertEqual(summaries[0]['position_lut'], summaries[1]['position_lut'])
                 for first,second in zip(summaries[0]['force']['pairs'],summaries[1]['force']['pairs']):
                     # Source point indices intentionally change with acquisition
                     # order; force signs and values in workpiece coordinates do not.
@@ -217,6 +216,8 @@ class RealRouteWorkflowTests(unittest.TestCase):
         bench.prepare_motion.return_value=(MECHANICS,1.02)
         bench.last_start_stop_adjustment={}
         can=MagicMock()
+        bench.position_datum=dict(node=3, reference_mm=1000., axis_sign=1, datum=0x4C550001, zero_rad=0.)
+        can.position_info.return_value=dict(datum=0x4C550001, zero_rad=0.)
         can.read_hall_parameters.return_value=([profile.sin_offset,profile.cos_offset,
                                                profile.sin_amplitude,profile.cos_amplitude],1)
         can.hall_history.return_value=[object()]

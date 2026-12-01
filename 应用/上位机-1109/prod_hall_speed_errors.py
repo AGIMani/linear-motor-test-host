@@ -180,8 +180,37 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
             return []
         ref = references[0]
         model = _read_pass(ref['folder'], ref)
-        if (not sweep and ref['folder'] == base and result.get('firmware_coefficients')):
+        if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('firmware_coefficients'))):
             model = result
+        if model.get('position_lut'):
+            from prod_position_lut import measured_pairs, series_for, valid_table
+            table = model['position_lut']
+            if not valid_table(table) or (sweep and table != result.get('position_lut')): return []
+            limit = float((result.get('recipe') or {}).get('settings',{}).get(
+                'passive_current_limit_counts', PRODUCTION_DEFAULTS['passive_current_limit_counts']))
+            reference_meta = read(ref['folder']/'原始数据'/'config.json')
+            palettes = speed_palettes(r['requested_mm_s'] for r in runs)
+            views = []
+            for run in runs:
+                view = dict(requested_mm_s=run['requested_mm_s'], actual_mm_s=run['actual_mm_s'],
+                    label=speed_label(run), color=palettes[run['requested_mm_s']].force, reason='', series={}, metrics={})
+                try:
+                    folder = run['folder']/'原始数据'
+                    meta = read(folder/'config.json'); cfg = meta['config']
+                    if (_context(meta) != _context(reference_meta) or cfg.get('position_datum') != table['datum']
+                            or cfg.get('position_zero_rad') != table['zero_rad']):
+                        raise ValueError('该档的板端零点或磁栅坐标不同')
+                    pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False))
+                    series, metrics = series_for(pairs, table)
+                    if run is ref and series['corrected_mm'] != model['series']['corrected_mm']:
+                        raise ValueError('标定档原始帧未复现已保存的位置表曲线')
+                    series['fit_mask'] = [True]*len(pairs)
+                    series['joined'] = [i>0 and p[0]==pairs[i-1][0] and p[4]==pairs[i-1][4]+1 for i,p in enumerate(pairs)]
+                    view.update(series=series, metrics=metrics)
+                except _ERRORS as exc:
+                    view['reason'] = str(exc)
+                views.append(view)
+            return views
         if (model.get('parameter_reference', {}).get('input') != 'workpiece_relative_raw'
                 or not model.get('series') or not model.get('firmware_coefficients')
                 or (sweep and model['firmware_coefficients'] != result.get('firmware_coefficients'))):

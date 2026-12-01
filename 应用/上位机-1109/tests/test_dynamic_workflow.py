@@ -53,6 +53,8 @@ class ContinuousWorkflowTests(unittest.TestCase):
         bench.prepare_motion.return_value = (mechanics,1.02)
         bench.last_start_stop_adjustment = adjustment
         can = MagicMock()
+        bench.position_datum = dict(node=3, reference_mm=100., axis_sign=1, datum=0x4C550001, zero_rad=0.)
+        can.position_info.return_value = dict(datum=0x4C550001, zero_rad=0.)
         can.read_hall_parameters.return_value = ([profile.sin_offset,profile.cos_offset,
                                                    profile.sin_amplitude,profile.cos_amplitude],1)
         can.hall_history.return_value = [object()]

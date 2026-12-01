@@ -116,7 +116,8 @@ class HallGapsTests(unittest.TestCase):
         result = self.fit()
         self.assertEqual(result['hall_missing_count'], 2)
         self.assertEqual(result['hall_recorded_points'], 124)
-        self.assertEqual(len(result['series']['position_mm']), 124)
+        self.assertEqual(result['series']['position_mm'], complete['series']['position_mm'])
+        self.assertGreater(len(result['series']['position_mm']), result['hall_recorded_points'])
         self.assertFalse(result['quality_valid'])
         self.assertEqual([p['point_index'] for p in result['hall_missing_points']], [25, 79])
         self.assertEqual(before, {p.name:p.read_bytes() for p in self.raw.iterdir() if p.is_file()})
@@ -139,8 +140,9 @@ class HallGapsTests(unittest.TestCase):
 
     def test_few_points_and_interruption_cannot_claim_valid_hall_fit(self):
         self.remove(set(range(8, 60)))
-        with self.assertRaises(ValueError):
-            self.fit()
+        result = self.fit()
+        self.assertEqual(result['hall_missing_count'], 52)
+        self.assertFalse(result['quality_valid'])
         state = json.loads((self.raw/'result.json').read_text(encoding='utf-8'))
         state['state'] = 'stopped'
         save_json(self.raw/'result.json', state)

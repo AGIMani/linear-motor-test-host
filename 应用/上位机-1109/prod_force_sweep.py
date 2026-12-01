@@ -11,7 +11,7 @@ KEY = 'dynamic_force_speed_mm_s'
 PLAN = '三档往返.json'
 PASS = '本档结果.json'
 REPEAT = '本档需重测.json'
-CAPTION = '0.5 → 1 → 3 mm/s，各往返一次；霍尔六参数取自 1 mm/s 档'
+CAPTION = '0.5 → 1 → 3 mm/s，各往返一次；霍尔位置补偿取自 1 mm/s 档'
 
 
 def read(path):
@@ -94,7 +94,7 @@ def describe_pass(folder, speed, result):
             or cover['valid_pairs'] / cover['pair_denominator'] < minimum):
         raise ValueError(f"力采样不足：去程 {counts['outbound']}/{planned}、回程 {counts['return']}/{planned}、有效配对 {cover['valid_pairs']}/{cover['pair_denominator']}")
     if speed == REFERENCE and (not cover['sufficient'] or result.get('hall_fitted') is not True):
-        raise ValueError('1 mm/s 档霍尔采样或六参数拟合不完整')
+        raise ValueError('1 mm/s 档霍尔采样或位置标定不完整')
     force = result['force']
     context = dict(start=cfg['start_mm'], end=cfg['end_mm'], endpoint=start_endpoint(cfg),
         origin=raw.get('origin') or [cfg.get('scale_reference_mm'), cfg.get('coordinate_sign')],
@@ -185,8 +185,9 @@ def verify_exports(folder, result):
                 or not (capture/'force_points.csv').stat().st_size):
             raise ValueError('缺少本档往返采集记录：'+str(item['requested_mm_s'])+' mm/s')
     ref = read(pass_folder(root, REFERENCE)/PASS)['result']
-    if ref.get('firmware_coefficients') != result.get('firmware_coefficients'):
-        raise ValueError('报告六参数与 1 mm/s 档原始拟合不一致')
+    if (ref.get('position_lut') != result.get('position_lut') or
+            ref.get('firmware_coefficients') != result.get('firmware_coefficients')):
+        raise ValueError('报告位置补偿与 1 mm/s 档原始拟合不一致')
     for relative in (RELATIVE_PNG, ROUNDTRIP_RELATIVE_PNG):
         chart = root.parent/relative
         runs = read(chart.with_suffix('.json'))['runs']

@@ -129,7 +129,7 @@ class StrokeAdcCapture:
 
 def load_stroke_parameters(results_root, identity, simulated):
     """Prefer a measured stroke, then a matching experiment's board Flash readback."""
-    from prod_report import CATEGORY, SUMMARY_DIR
+    from prod_report import SUMMARY_DIR, category_names
     from prod_recipes import PROFILES, safe_name
 
     records = Path(results_root)/'台架定位'
@@ -158,9 +158,11 @@ def load_stroke_parameters(results_root, identity, simulated):
     if profile not in PROFILES or node not in PROFILES[profile]['motor_ids']:
         return None
     workpiece = Path(results_root)/(('模拟_' if simulated else '') + safe_name(serial))
-    category = CATEGORY['hall']
-    archives = (workpiece/SUMMARY_DIR/'历史').glob(category + '_*')
-    for folder in [workpiece/category, *sorted(archives, reverse=True)]:
+    categories = category_names('hall')
+    history = workpiece/SUMMARY_DIR/'历史'
+    archives = [p for name in categories for p in history.glob(name+'_*')]
+    for folder in [*(workpiece/name for name in categories),
+                   *sorted(archives, key=lambda p: p.name.partition('_')[2], reverse=True)]:
         try:
             setup = json.loads((folder/'测试配置.json').read_text(encoding='utf-8-sig'))
             state = json.loads((folder/'运行状态.json').read_text(encoding='utf-8-sig'))
@@ -360,11 +362,14 @@ class HallSetupPanel:
                 if not self.hall_setup_power_off.get():raise ValueError('保存前请确认允许程序关闭驱动并校验电流')
                 values=validate_params(pending['values'])
             else:values=None
+            zero_tolerance = float(self.config_data['bench'].get('manual_arrival_mm', .03))
             self.hall_setup_cancel.clear()
         except Exception as exc:self.notify(str(exc));return
         self.hall_setup_status.set('正在下发并回读校验…' if save else '正在读取板端生效参数…')
         self.notify(self.hall_setup_status.get())
+        rebase_started = False
         def action():
+            nonlocal rebase_started
             if self.simulate:
                 from bench_hall_position import source_profile
                 key=(scope[1],node)
@@ -379,7 +384,22 @@ class HallSetupPanel:
                     if not self.bench.running:raise ValueError('请先连接台架并确认停止')
                     self.bench.service.stop_motion().result(2);wait_stopped(self.bench.service)
                     self.can.disable_for_ota()
+                    origin = getattr(self.bench, 'position_datum', None)
+                    if isinstance(origin, dict):
+                        from struct import pack
+                        from bench_travel import stable_scale
+                        previous, _ = self.can.read_hall_parameters()
+                        if pack('<4f', *previous) != pack('<4f', *values):
+                            if abs(stable_scale(self.bench.service).value) > min(.03, zero_tolerance):
+                                raise ValueError('请先回到工件零点再更改 ADC 参数，以便同步重算霍尔零角')
+                            rebase_started = True
+                            self.bench.position_datum = None
                     actual,source=self.can.save_hall_parameters(values,cancel=self.hall_setup_cancel)
+                    if rebase_started:
+                        if abs(stable_scale(self.bench.service).value) > min(.03, zero_tolerance):
+                            raise ValueError('ADC 参数已保存，工件位置发生变化，请返回起点重新设零')
+                        proof = self.can.recalculate_position_zero()
+                        self.bench.position_datum = dict(proof, reference_mm=self.bench.reference_mm, axis_sign=self.bench.axis_sign)
                 else:actual,source=self.can.read_hall_parameters()
             if save:
                 save_json(Path(pending['folder'])/'Flash校验结果.json',dict(values=actual,source=source,
@@ -387,6 +407,12 @@ class HallSetupPanel:
             return actual,source
         def done(value,error):
             self.hall_setup_power_off.set(False)
+            if rebase_started and scope == self._hall_setup_scope():
+                if self.session:
+                    self.session.data['position_datum'] = self.bench.position_datum
+                    self.session.save()
+                if self.bench.position_datum is None:
+                    self._set_zero_status('ADC 参数变更后需在工件起点重新设零', ready=False)
             if error:
                 self.hall_setup_current.set('本次参数操作未确认，请检查连接后重试')
                 self.hall_setup_status.set(error);self.notify(error);return
@@ -397,7 +423,7 @@ class HallSetupPanel:
             text=' / '.join(f'{x:.9g}' for x in actual)
             self.hall_setup_current.set(('【模拟】' if self.simulate else '')+
                 f'板端 Sin直流 / Cos直流 / Sin幅值 / Cos幅值：{text}；来源：'+('Flash' if source else '固件默认'))
-            self.hall_setup_status.set('已保存并再次查询一致；后续六参数采用板端回读值。' if save else '已读取当前生效参数。')
+            self.hall_setup_status.set('已保存并再次查询一致；后续位置查表采用板端回读值。' if save else '已读取当前生效参数。')
             if save:
                 self.hall_flash_success.set('【模拟】霍尔参数保存及校验成功\n未写入实际 Flash' if self.simulate
                                             else '霍尔参数已保存到 Flash\n回读校验成功')

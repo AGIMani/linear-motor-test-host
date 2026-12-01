@@ -118,7 +118,8 @@ def load_resume(folder, *, config=None, mechanics=None, profile=None,
                 'speed_mm_s', 'actual_speed_mm_s', 'arrival_mm', 'pair_gap_s',
                 'speed_tolerance', 'combined_force_hall', 'can_motor_id',
                 'motor_size', 'small_firmware', 'scale_reference_mm',
-                'coordinate_sign', 'hall_parameters', 'plot_scale_sign', 'board_hall_zero_angle_rad')
+                'coordinate_sign', 'hall_parameters', 'plot_scale_sign', 'board_hall_zero_angle_rad',
+                'position_datum', 'position_zero_rad')
         if config is not None:
             if 'force_response' in config and old.get('force_response') != config['force_response']:
                 raise DynamicResumeError('测力滤波、采样档位或时间戳口径与原记录不同（未记录时也不能混用），请重新测量本项')

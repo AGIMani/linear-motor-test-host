@@ -52,13 +52,41 @@ def read_points(file):
     return rows
 
 
+def recorded_a_driver(rows):
+    """Identify the wiring used to write a record; older CSVs only have bridge readbacks."""
+    drivers = set()
+    for row in rows:
+        marker = row.get('phase_a_driver')
+        if marker:
+            drivers.add(marker)
+            continue
+        phase = row.get('phase')
+        if phase not in ('A', 'B') or str(row.get('ccr_confirmed')).lower() not in ('true', '1'):
+            continue
+        try:
+            target = float(row['target_ccr'])
+            d1p, d1n, d2p, d2n = (float(row[key]) for key in
+                                   ('ccr_pa0', 'ccr_pa1', 'ccr_pa22', 'ccr_pa25'))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not target or not all(v.is_integer() and 0 <= v <= 4199 for v in (d1p, d1n, d2p, d2n)):
+            continue
+        if d1p - d1n == target and d2p == d2n == 0:
+            drivers.add('DRV1' if phase == 'A' else 'DRV2')
+        elif d2p - d2n == target and d1p == d1n == 0:
+            drivers.add('DRV2' if phase == 'A' else 'DRV1')
+    if not drivers:
+        return None
+    return drivers.pop() if len(drivers) == 1 else 'mixed'
+
+
 class PhaseHallCheckpoint:
     def __init__(self,folder,config,meta,context,simulated=False,resume=False):
         self.folder=Path(folder);self.file=self.folder/'电流霍尔断点.json'
         self.context=canonical(dict(config=capture_config(config),meta=meta,origin=context,simulated=simulated))
         self.config=self.context['config'];self.simulated=simulated;self.legacy=False
         self.previous_config=None
-        self.data=dict(version=1,context=self.context,completed_positions=0,rows=[],attempts=[])
+        self.data=dict(version=1,context=self.context,completed_positions=0,rows=[],attempts=[],phase_a_driver='DRV1')
         if resume:
             if self.file.is_file():
                 self.data=json.loads(self.file.read_text(encoding='utf-8-sig'))
@@ -83,6 +111,10 @@ class PhaseHallCheckpoint:
                     raise ValueError('跳过记录不属于已完成位置')
             else:
                 self._load_legacy()
+            if self.data['rows']:
+                driver = recorded_a_driver(self.data['rows']) or self.data.get('phase_a_driver')
+                if driver != 'DRV1' or self.data.get('phase_a_driver') not in (None, 'DRV1'):
+                    raise ValueError('电流霍尔断点的 A/B 通道与当前 A=DRV1、B=DRV2 不一致或无法确认。请重新测量本项，历史数据仍可查看。')
 
     @property
     def rows(self):return copy.deepcopy(self.data['rows'])
@@ -333,6 +365,8 @@ class PhaseHallCheckpoint:
                 if len(selected)!=len(self.schedule()):break
                 self.validate_position(index,selected)
             self.data['rows'].extend(selected);self.data['completed_positions']=index
+        mapping = doc.get('phase_mapping', '')
+        self.data['phase_a_driver'] = 'DRV1' if 'A=DRV1' in mapping else ('DRV2' if 'A=DRV2' in mapping else None)
         self.legacy=True
 
     def begin(self):
@@ -349,6 +383,7 @@ class PhaseHallCheckpoint:
             self.data.setdefault('config_changes',[]).append(dict(
                 time=stamp,start_position=self.next_position,
                 previous=self.previous_config,current=copy.deepcopy(self.config)))
+        self.data['phase_a_driver'] = 'DRV1'
         self.data['context']=copy.deepcopy(self.context)
         self.data['attempts'].append(dict(folder=str(attempt.relative_to(self.folder)),start_position=self.next_position))
         self.save()

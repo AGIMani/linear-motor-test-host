@@ -81,7 +81,7 @@ class ProtocolTests(unittest.TestCase):
         sample = decode_snapshot((WORK/'pwc1.bin').read_bytes())
         self.assertEqual(packet['telemetry_format'], 'TLM3')
         self.assertEqual((packet['ia_counts'], packet['ib_counts']), (-123, 456))
-        self.assertEqual((sample.ib_raw, sample.ia_raw), (123, 456))
+        self.assertEqual((sample.ia_raw, sample.ib_raw), (123, 456))
         self.assertEqual(sample.ccr, (200,100,300,400))
         self.assertEqual(sample.watchdog_ms, 500)
         self.assertEqual(decode_snapshot((WORK/'pwc1_iq.bin').read_bytes()).watchdog_ms, 5000)
@@ -118,10 +118,10 @@ class ProtocolTests(unittest.TestCase):
                 make_config(3, pwm=invalid)
         # Full amplitude does not bypass the measured phase-current stop.
         config = make_config(3)
-        sample = NS(ccr=vector_ccr(0, config['pwm']), ib_raw=1000, ia_raw=0,
-                    a_per_count=.001, ib_A=1., ia_A=0.)
+        sample = NS(ccr=vector_ccr(0, config['pwm']), ia_raw=1000, ib_raw=0,
+                    a_per_count=.001, ia_A=1., ib_A=0.)
         self.assertEqual(current_components(sample, config), (1., 0.))
-        sample.ib_raw = 2001
+        sample.ia_raw = 2001
         with self.assertRaises(ValueError):
             current_components(sample, config)
 
@@ -666,10 +666,10 @@ class PhasePositionSkipTests(unittest.TestCase):
                                              or (run.phase == 2 and run.target == -4199))
         def sample():
             clock.now += .001; board.adc += 1
-            a, b = board.ccr[3]-board.ccr[2], board.ccr[0]-board.ccr[1]
+            a, b = board.ccr[0]-board.ccr[1], board.ccr[3]-board.ccr[2]
             return PwmSample(clock.now, clock.now+1000., board.sequence, board.adc,
                 int(board.active), 0, 0, 0 if board.active else 3, board.ccr,
-                int(round(abs(b)*.6)), int(round(abs(a)*.8)),
+                int(round(abs(a)*.8)), int(round(abs(b)*.6)),
                 2048+int(a*.02), 2050+int(b*.02), 30., .001,
                 1 if fault and rejected() else 0, board.adc, 500, 4199, '')
         receiver = NS(history=lambda:[sample()], clear=lambda:None, error='')
@@ -811,7 +811,7 @@ class PhasePositionSkipTests(unittest.TestCase):
 
 
 class AlignmentRegressionTests(unittest.TestCase):
-    # Actual PWC1 reply from the failed full-PWM initial probe: DRV1/B = 2.24649 A,
+    # Actual PWC1 reply from the failed full-PWM initial probe: DRV1/A = 2.24649 A,
     # current/position loops disabled, no board fault, CCR = (4199, 0, 0, 0).
     FAILED_PROBE = bytes.fromhex(
         '505743310600000040640b000100000067100000000000006306000060066b096f06'
@@ -821,7 +821,7 @@ class AlignmentRegressionTests(unittest.TestCase):
         from bench_elec_scale import ScaleAngleRun, current_components, make_config
         from prod_scale_alignment import alignment_defaults
         sample = decode_snapshot(self.FAILED_PROBE)
-        self.assertAlmostEqual(sample.ib_A, 2.24649, places=5)
+        self.assertAlmostEqual(sample.ia_A, 2.24649, places=5)
         self.assertEqual(sample.fault_flags, 0)
         for profile, limit in (('large', 5.), ('medium', 4.5), ('small', 4.)):
             config = alignment_defaults(profile, 3)
@@ -834,13 +834,13 @@ class AlignmentRegressionTests(unittest.TestCase):
                 runner.power_active = True
                 runner.adc_changed_at = sample.t
                 runner.check(sample)
-                self.assertAlmostEqual(current_components(sample, runner.config)[0], sample.ib_A)
+                self.assertAlmostEqual(current_components(sample, runner.config)[0], sample.ia_A)
         # Reproduce the previous failure with its saved 2 A setting, with useful
         # current/threshold/CCR evidence in the error instead of a generic label.
         runner = ScaleAngleRun(None, None, None, make_config(3), 0., WORK, threading.Event())
         runner.read_scale = Mock()
         runner.adc_changed_at = sample.t
-        with self.assertRaisesRegex(RuntimeError, r'B 相 2\.246 A；停止阈值 2 A，CCR='):
+        with self.assertRaisesRegex(RuntimeError, r'A 相 2\.246 A，B 相 0\.000 A；停止阈值 2 A，CCR='):
             runner.check(sample)
 
     def test_profile_limits_still_stop_each_phase_and_reject_invalid_configuration(self):
@@ -852,7 +852,7 @@ class AlignmentRegressionTests(unittest.TestCase):
             runner = ScaleAngleRun(None, None, None, alignment_defaults(profile, 3), 0.,
                                    WORK, threading.Event())
             runner.read_scale = Mock()
-            for angle, phase in ((0, 'ib_raw'), (90, 'ia_raw'), (180, 'ib_raw'), (-90, 'ia_raw')):
+            for angle, phase in ((0, 'ia_raw'), (90, 'ib_raw'), (180, 'ia_raw'), (-90, 'ib_raw')):
                 for over_limit in (False, True):
                     count = int(limit/source.a_per_count) + int(over_limit)
                     sample = replace(source, ccr=vector_ccr(angle, 4199), ia_raw=0, ib_raw=0)

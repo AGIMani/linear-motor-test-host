@@ -22,8 +22,8 @@ def sample(current, phase=1, sign=1):
     counts = round(current/.001)
     return PwmSample(t=100., host_s=1000., command_seq=1, sample_seq=1,
         active=1, position_loop=0, current_loop=0, off_mask=0,
-        ccr=phase_ccr(phase, sign*3500), ib_raw=counts if phase==2 else 0,
-        ia_raw=counts if phase==1 else 0, hall_sin=2048, hall_cos=2048,
+        ccr=phase_ccr(phase, sign*3500), ia_raw=counts if phase==1 else 0,
+        ib_raw=counts if phase==2 else 0, hall_sin=2048, hall_cos=2048,
         temperature_C=30., a_per_count=.001, fault_flags=0, device_ms=1,
         watchdog_ms=500, period=4199, raw_hex='')
 
@@ -204,17 +204,21 @@ class CurrentLimitTests(unittest.TestCase):
         self.assertIn('以端点实测值为准',html)
         self.assertNotIn('达到电流扫描边界',html)
 
-    def test_phase_hall_swaps_sin_cos_and_maps_a_to_sin_b_to_cos(self):
+    def test_phase_hall_keeps_sin_cos_and_maps_a_to_drv1_sin_b_to_drv2_cos(self):
         from bench_phase_hall_plot import _coupling_panels
         from prod_phase_hall import nine_point_fit
+        self.assertEqual(phase_ccr(1, 1400)[:2], (2799, 1399))
+        self.assertEqual(phase_ccr(1, 1400)[2:], (0, 0))
+        self.assertEqual(phase_ccr(2, 1400)[:2], (0, 0))
+        self.assertEqual(phase_ccr(2, 1400)[2:], (1399, 2799))
         with tempfile.TemporaryDirectory() as tmp:
             cfg, _ = phase_hall_defaults('large', node=3)
             run = PwmHallRun(None, None, cfg, Path(tmp), positioner=Mock(point_metadata=lambda: {}))
             samples = [replace(sample(1., phase=1), sample_seq=i+1, hall_sin=1900+i, hall_cos=2300+2*i)
                        for i in range(5)]
             row = run._record_point(samples, 'increase')
-            self.assertAlmostEqual(row['hall_sin'], 2304.)
-            self.assertAlmostEqual(row['hall_cos'], 1902.)
+            self.assertAlmostEqual(row['hall_sin'], 1902.)
+            self.assertAlmostEqual(row['hall_cos'], 2304.)
         panels = _coupling_panels()
         self.assertEqual(panels[:2], (
             ('A', 'hall_sin', 'A相 → Hall Sin（主耦合）'),

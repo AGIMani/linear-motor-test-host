@@ -35,6 +35,8 @@ def decode_telemetry(data):
                   id_meas=None, hall_angle_rad=None, hall_zero_angle_rad=None,
                   hall_valid=size != 24, current_valid=size != 24,
                   raw_hex=data.hex(" "))
+    if fmt == "TLM3" and data[20:22] == b"L1":
+        result.update(hall_raw_position_mm=position_ref, pos_ref=0., grav_iq=0.)
     if size == 32:
         result["hall_sin_raw"], result["hall_cos_raw"], result["ia_counts"], result["ib_counts"] = struct.unpack_from("<HHhh", data, 24)
     elif size == 64:

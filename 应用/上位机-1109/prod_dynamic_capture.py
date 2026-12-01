@@ -295,6 +295,11 @@ class DynamicCombinedCapture(HallStepCapture):
         frame = dict(point_index=index, cycle=cycle, direction=direction, target_mm=target,
                      magnetic_relative_mm=p, magnetic_absolute_mm=absolute, comparison_magnetic_mm=p,
                      capture_segment=self.capture_segment, **asdict(hall), **derived)
+        if 'position_datum' in self.config:
+            from bench_telemetry import decode_telemetry
+            raw = decode_telemetry(bytes.fromhex(hall.raw_hex)).get('hall_raw_position_mm')
+            if raw is None: raise ValueError('缺少配套固件的未补偿霍尔位置')
+            frame['board_raw_position_mm'] = raw
         return row, frame
 
     def _process_events(self, final=False):

@@ -1,7 +1,7 @@
 #ifndef APP_HALL_CURRENT_COMP_L_H
 #define APP_HALL_CURRENT_COMP_L_H
 /* LARGE motor 1 only: 2026-10-27, seven-position held-mover run, node 3.
- * Bench A=DRV2 -> Cos; bench B=DRV1 -> Sin. No cross-channel terms.
+ * A=DRV1 -> Sin; B=DRV2 -> Cos. No cross-channel terms.
  * Source: tools/captures/电流对霍尔影响/大电机1/不同位置/1/电流影响霍尔/
  * phase_hall_20261027_153453_098410/points.csv.
  * Only increase rows train the profiles. For each position subtract that

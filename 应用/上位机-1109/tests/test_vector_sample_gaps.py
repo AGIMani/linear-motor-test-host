@@ -25,8 +25,8 @@ class CanGapPairingTests(unittest.TestCase):
             self.motors.append(SimpleNamespace(t=t, state=3, speed_rps=1., position=10*i, alarm=0))
         self.pwm = [SimpleNamespace(t=t, ccr=vector_ccr(0,1400), active=1, off_mask=0,
                                    fault_flags=0, current_loop=0, position_loop=0, watchdog_ms=500,
-                                   temperature_C=40., ib_raw=900, ia_raw=0, a_per_count=.001,
-                                   ib_A=.9, ia_A=0.) for t in (.45, .55, .65)]
+                                   temperature_C=40., ia_raw=900, ib_raw=0, a_per_count=.001,
+                                   ia_A=.9, ib_A=0.) for t in (.45, .55, .65)]
 
     def pair(self, t, events):
         force = SimpleNamespace(t=t, seq=12, host_s=t, raw=123, unit='N', value=4.)

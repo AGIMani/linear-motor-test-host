@@ -65,7 +65,7 @@ class SpeedSweepTests(unittest.TestCase):
         self.assertEqual(self.recipe['settings']['dynamic_force_speed_mm_s'],2.)
         self.assertEqual(read(self.root/'结果.json')['recipe']['settings']['dynamic_force_speed_mm_s'],1.)
         self.assertEqual([r['requested_mm_s'] for r in collect_runs(self.session.folder,self.recipe,True)],list(SPEEDS))
-        self.assertEqual(job.result['firmware_coefficients'],read(self.root/PASS)['result']['firmware_coefficients'])
+        self.assertEqual(job.result['position_lut'],read(self.root/PASS)['result']['position_lut'])
         svg = ElementTree.parse(self.root/'测量曲线.svg', parser=ElementTree.XMLParser(
             target=ElementTree.TreeBuilder(insert_comments=True)))
         for direction in ('outbound', 'return'):

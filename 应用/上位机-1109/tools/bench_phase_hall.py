@@ -352,8 +352,8 @@ class PhaseHallRun:
         current = [s.ia_A if self.phase == 1 else s.ib_A for s in samples]
         row = dict(step=self.step, phase="A" if self.phase == 1 else "B", leg=leg,
                    target_A=target, measured_A=st.mean(current), current_std_A=st.pstdev(current),
-                   hall_sin=st.mean(s.hall_cos for s in samples), hall_cos=st.mean(s.hall_sin for s in samples),
-                   hall_sin_std=st.pstdev(s.hall_cos for s in samples), hall_cos_std=st.pstdev(s.hall_sin for s in samples),
+                   hall_sin=st.mean(s.hall_sin for s in samples), hall_cos=st.mean(s.hall_cos for s in samples),
+                   hall_sin_std=st.pstdev(s.hall_sin for s in samples), hall_cos_std=st.pstdev(s.hall_cos for s in samples),
                    ia_A=st.mean(s.ia_A for s in samples), ib_A=st.mean(s.ib_A for s in samples),
                    ia_raw_mean=st.mean(s.ia_raw for s in samples), ib_raw_mean=st.mean(s.ib_raw for s in samples),
                    sample_count=len(samples), sample_first=samples[0].sample_seq, sample_last=samples[-1].sample_seq,

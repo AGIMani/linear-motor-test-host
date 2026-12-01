@@ -768,7 +768,7 @@ class ForceAngleRun(PwmHallRun):
                 devices=self.service.metadata(), reference=self.reference,
                 stepper_parameters=params, sensor_timing_parameters=self.sensor_timing_parameters,
                 method='One fixed direct-PWM vector per continuous out-and-back stroke; measured current angle at force extrema.',
-                formula='theta_e = theta_i - peak_sign * force_q_sign * 90 deg; alpha=DRV1/bench B; beta=DRV2/bench A',
+                formula='theta_e = theta_i - peak_sign * force_q_sign * 90 deg; alpha=DRV1/A; beta=DRV2/B',
                 force='Signed production sensor force; software tare, if any, is held constant across all vectors.',
                 synchronization='Force transaction midpoint bracketed by scale, motor and PWM timestamps; no extrapolation.',
                 motion_qualification=dict(method='scale and stepper pulse-position window speeds',

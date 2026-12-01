@@ -532,11 +532,11 @@ class SimPhaseHallJob(threading.Thread):
         from bench_phase_pwm import pair_from_diff
         ccr = point['target_ccr']
         in1, in2 = pair_from_diff(ccr) if ccr else (0, 0)
-        registers = (0, 0, in2, in1) if phase == 'A' else (in1, in2, 0, 0)
+        registers = (in1, in2, 0, 0) if phase == 'A' else (0, 0, in2, in1)
         measured = point['measured_A']
         position_scale = 1.0 + 0.015 * float(position)
         phase_gain = (7.0 if phase == 'A' else -5.0) * position_scale
-        return dict(point, step=step, phase=phase, ccr_confirmed=True,
+        return dict(point, step=step, phase=phase, ccr_confirmed=True, phase_a_driver='DRV1',
                     ccr_pa0=registers[0], ccr_pa1=registers[1],
                     ccr_pa25=registers[2], ccr_pa22=registers[3],
                     current_std_A=.003,
@@ -606,7 +606,7 @@ class SimPhaseHallJob(threading.Thread):
                             phase_gain = (7.0 if phase == "A" else -5.0) * position_scale
                             sin = 2048.0 + position * 2.0 + (phase_gain if phase == "A" else phase_gain * .2) * measured
                             cos = 2048.0 - position * 1.5 + (phase_gain * .2 if phase == "A" else phase_gain) * measured
-                            row = dict(step=len(rows) + 1, phase=phase, leg=leg,
+                            row = dict(step=len(rows) + 1, phase=phase, leg=leg, phase_a_driver='DRV1',
                                        target_A=current, target_ccr=0, ccr_confirmed=True,
                                        measured_A=measured, current_std_A=.003,
                                        hall_sin=sin, hall_cos=cos,

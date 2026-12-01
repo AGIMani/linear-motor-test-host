@@ -12,7 +12,7 @@ import json
 import math
 from pathlib import Path
 
-from prod_report import CATEGORY
+from prod_report import category_names
 from prod_sequence import AUTO_TASKS, ORDER, result_ready
 
 
@@ -146,7 +146,7 @@ def _folder(session, task, record):
     folder = _path(root, relative, required=False)
     if folder.parent != root or not folder.is_dir():
         raise ValueError('实验目录无效：' + task)
-    if session.layout == 2 and relative != CATEGORY[task]:
+    if session.layout == 2 and relative not in category_names(task):
         raise ValueError('实验目录与当前记录结构不一致：' + task)
     return folder
 
@@ -231,7 +231,7 @@ def _completed(session, task, record, recipe, simulated):
         ready, reason = result_ready(task, result, folder)
         if not ready:
             raise ValueError(reason)
-        names = (['六参数.csv', '位置误差.csv', '霍尔两路原始ADC.csv'] if task == 'hall' else
+        names = ([('位置补偿表.csv' if result.get('position_lut') else '六参数.csv'), '位置误差.csv', '霍尔两路原始ADC.csv'] if task == 'hall' else
                  ['八位置推力系数.csv', '八位置电流档位.csv']+[f'位置{i}/曲线.png' for i in range(1, 9)])
         for name in names+['测量曲线.png', '测量曲线.svg']:
             _path(folder, name)
@@ -383,9 +383,10 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
         return outcome
     record = records.get(task)
     if record is None:
-        candidate = _path(session.folder, CATEGORY[task], required=False)
-        if candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
-            raise ValueError('实验目录已有未登记数据，请先核对记录，继续操作不会覆盖它')
+        for name in category_names(task):
+            candidate = _path(session.folder, name, required=False)
+            if candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
+                raise ValueError('实验目录已有未登记数据，请先核对记录，继续操作不会覆盖它')
         return outcome
     if record.get('state') not in ('failed', 'stopped', 'running'):
         raise ValueError('该实验没有可继续的中断记录')

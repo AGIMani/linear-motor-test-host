@@ -25,8 +25,8 @@ DEFAULTS = dict(pwm=MAX_VECTOR_PWM, repeats=2, before_s=.20, min_hold_s=1., stab
                 repeat_position_mm=.100, angle_p2p_deg=3., repeat_angle_deg=.573,
                 max_pair_gap_s=.10, freshness_s=.30, minimum_move_mm=.02,
                 max_step_mm=3., unpowered_drift_mm=.10, unpowered_settle_timeout_s=5.)
-ANGLE_DEFINITION = ('theta_i = atan2(I_DRV2, I_DRV1); alpha=DRV1=bench B, '
-                    'beta=DRV2=bench A. theta_e approximately theta_i after free alignment. '
+ANGLE_DEFINITION = ('theta_i = atan2(I_DRV2, I_DRV1); alpha=DRV1=A, '
+                    'beta=DRV2=B. theta_e approximately theta_i after free alignment. '
                     'IPROPI magnitudes use actual CCR polarity; inactive components assumed zero.')
 
 
@@ -100,8 +100,8 @@ def position_allowed(sample, config):
 def current_components(sample, c):
     a_on = sample.ccr[0] != sample.ccr[1]
     b_on = sample.ccr[2] != sample.ccr[3]
-    for on, magnitude in ((a_on, sample.ib_raw * sample.a_per_count),
-                          (b_on, sample.ia_raw * sample.a_per_count)):
+    for on, magnitude in ((a_on, sample.ia_raw * sample.a_per_count),
+                          (b_on, sample.ib_raw * sample.a_per_count)):
         if on and magnitude < c['min_current_A']:
             raise ValueError('励磁相实测电流不足，不能作为有效吸附点')
         if not on and magnitude > c['idle_current_max_A']:
@@ -110,7 +110,7 @@ def current_components(sample, c):
             raise ValueError('相电流超过停止上限')
     if not a_on and not b_on:
         raise ValueError('零电流没有角度')
-    return sample.ib_A if a_on else 0., sample.ia_A if b_on else 0.
+    return sample.ia_A if a_on else 0., sample.ib_A if b_on else 0.
 
 
 def _coverage(samples, duration, label, maximum_gap):

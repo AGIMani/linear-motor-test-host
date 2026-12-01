@@ -72,7 +72,7 @@ def create_complete_report(root):
     record['latest_round'] = '轮次_portability'
     record['result']['calibration_schema'] = 'scale_electrical_alignment_v1'
     alignment = '电角度标定/轮次_portability/'
-    for relative in ('六参数数据/测量曲线.png', '推力系数/测量曲线.png',
+    for relative in ('位置补偿表数据/测量曲线.png', '推力系数/测量曲线.png',
                      '电流影响霍尔/current_vs_hall_all.png',
                      '电流影响霍尔/position_001/current_vs_hall.png',
                      alignment+'电角度标定_磁栅.png',
@@ -80,7 +80,7 @@ def create_complete_report(root):
         files[relative] = png()
     for index in range(1, 9):
         files[f'推力系数/位置{index}/曲线.png'] = png('blue')
-    files['六参数数据/六参数.csv'] = '参数,数值\r\n直流分量,2219.5\r\n'.encode('utf-8-sig')
+    files['位置补偿表数据/六参数.csv'] = '参数,数值\r\n直流分量,2219.5\r\n'.encode('utf-8-sig')
     files['电流影响霍尔/points.csv'] = '电流,霍尔\r\n1.25,2036\r\n'.encode('utf-8-sig')
     files[alignment+'电角度标定_往返均值拟合.svg'] = SVG
     for relative, content in files.items():
@@ -92,8 +92,32 @@ def create_complete_report(root):
 
 
 class StandaloneReportTests(unittest.TestCase):
+
+    def test_legacy_hall_record_opens_and_a_new_attempt_uses_the_table_folder(self):
+        from prod_continue import _folder
+        from prod_history import _archive_path
+        with tempfile.TemporaryDirectory() as directory:
+            workpiece, files = create_complete_report(Path(directory))
+            current = '位置补偿表数据'
+            old = '六参数数据'
+            self.assertEqual(CATEGORY['hall'], current)
+            (workpiece.folder/current).rename(workpiece.folder/old)
+            workpiece.data['measurements']['hall']['folder'] = old
+            workpiece.save()
+            loaded = Workpiece.load(workpiece.folder, refresh=False)
+            self.assertEqual(_folder(loaded, 'hall', loaded.data['measurements']['hall']).name, old)
+            links = References(loaded.report_path().read_text(encoding='utf-8')).links
+            csv_link = next(link for link in links if link.get('download') == '六参数.csv')
+            self.assertEqual(payload(csv_link['href']), files[current+'/六参数.csv'])
+            fresh = loaded.start('hall')
+            self.assertEqual(fresh.name, current)
+            self.assertEqual(loaded.data['measurements']['hall']['folder'], current)
+            archived = loaded.data['measurement_history'][-1]['folder']
+            archived_dir = _archive_path(loaded.folder, archived, 'hall')
+            self.assertEqual((archived_dir/'六参数.csv').read_bytes(), files[current+'/六参数.csv'])
+
     def test_phase_pwm_report_uses_confirmed_readback_and_refreshes_on_retest(self):
-        header = 'phase,target_ccr,ccr_pa22,ccr_pa25,ccr_pa0,ccr_pa1,ia_A,ib_A,ccr_confirmed,sample_count\n'
+        header = 'phase,target_ccr,ccr_pa0,ccr_pa1,ccr_pa22,ccr_pa25,ia_A,ib_A,ccr_confirmed,sample_count\n'
         lines = (
             'A,-1000,500,1500,0,0,-1,9,True,10\n'
             'A,0,0,0,0,0,0,9,True,10\n'
@@ -167,7 +191,7 @@ class StandaloneReportTests(unittest.TestCase):
                 self.assertIn(payload(link['href']), allowed)
             self.assertEqual(sum(link['download']=='曲线.png' for link in refs.links), 8)
             csv_link = next(link for link in refs.links if link['download']=='六参数.csv')
-            self.assertEqual(payload(csv_link['href']), files['六参数数据/六参数.csv'])
+            self.assertEqual(payload(csv_link['href']), files['位置补偿表数据/六参数.csv'])
             summary = next(link for link in refs.links if link['download']=='汇总.json')
             self.assertEqual(json.loads(payload(summary['href']))['serial'], 'portable')
             self.assertIn(SVG, [payload(link['href']) for link in refs.links])
@@ -201,7 +225,7 @@ class StandaloneReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workpiece, _ = create_complete_report(directory)
             first = workpiece.report_path().read_bytes()
-            (workpiece.folder/'六参数数据'/'测量曲线.png').write_bytes(png('green'))
+            (workpiece.folder/'位置补偿表数据'/'测量曲线.png').write_bytes(png('green'))
             workpiece.write_html()
             current = References(workpiece.report_path().read_text(encoding='utf-8'))
             old = References(first.decode('utf-8'))

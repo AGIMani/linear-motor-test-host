@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from prod_continue import _alignment_ended, _completed, _core, _json, _path
-from prod_report import CATEGORY, SUMMARY_DIR, Workpiece
+from prod_report import SUMMARY_DIR, Workpiece, category_names
 from prod_sequence import ORDER
 
 
@@ -102,7 +102,7 @@ def _archive_path(root, relative, task):
     try:
         folder = _path(root, relative, required=False)
         history = _path(root, str(Path(SUMMARY_DIR)/'历史'), required=False)
-        if (folder.parent == history and folder.name.startswith(CATEGORY[task]+'_')
+        if (folder.parent == history and folder.name.startswith(tuple(name+'_' for name in category_names(task)))
                 and folder.is_dir()):
             return folder
     except _READ_ERRORS:
@@ -212,12 +212,12 @@ def find_saved_results(folder, recipe, simulated):
 
     try:
         archive_root = _path(root, str(Path(SUMMARY_DIR)/'历史'), required=False)
-        archives = sorted(archive_root.iterdir(), key=lambda path: path.name, reverse=True)
+        archives = sorted(archive_root.iterdir(), key=lambda path: path.name.partition('_')[2], reverse=True)
     except _READ_ERRORS:
         return found
     for archive in archives:
         for task in ORDER:
-            if task in found or not archive.name.startswith(CATEGORY[task]+'_'):
+            if task in found or not archive.name.startswith(tuple(name+'_' for name in category_names(task))):
                 continue
             candidate = _archive_path(root, str(archive.relative_to(root)), task)
             if candidate is None or candidate in indexed_paths:

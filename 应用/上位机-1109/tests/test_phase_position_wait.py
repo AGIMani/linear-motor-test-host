@@ -80,10 +80,10 @@ class BoardFixture:
         waiting = self.run.stage == 'position_wait'
         if not (waiting and self.failure == 'stale_adc'):
             self.adc += 1
-        a, b = self.ccr[3]-self.ccr[2], self.ccr[0]-self.ccr[1]
+        a, b = self.ccr[0]-self.ccr[1], self.ccr[3]-self.ccr[2]
         sample = PwmSample(self.clock.now, self.clock.now+1000., self.sequence, self.adc,
             int(self.active), 0, 0, 0 if self.active else 3, self.ccr,
-            int(round(abs(b)*.6)), int(round(abs(a)*.8)),
+            int(round(abs(a)*.8)), int(round(abs(b)*.6)),
             2048+int(a*.02), 2050+int(b*.02), 30., .001,
             1 if waiting and self.failure == 'fault' else 0, self.adc, 500, 4199, '')
         if waiting and self.failure == 'unexpected_on':

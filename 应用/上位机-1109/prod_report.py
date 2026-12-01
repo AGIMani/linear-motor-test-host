@@ -35,11 +35,17 @@ def csv_rows(file, rows, fields=None):
 SUMMARY_DIR = '重要数据汇总'
 FORCE_DIR = '齿槽力与摩擦力数据'
 FORCE_REPORT_META = '<meta name="experiment-1-force-report" content="1">'
-CATEGORY = {'hall': '六参数数据', 'thrust': '推力系数',
+CATEGORY = {'hall': '位置补偿表数据', 'thrust': '推力系数',
             'phase_hall': '电流影响霍尔', 'elec_alignment': '电角度标定', 'force': FORCE_DIR}
 LAYOUT = 2
 _ROUNDTRIP_AXIS_ID = 'force-roundtrip-by-speed'
 _COMPONENT_AXIS_ID = 'force-components-by-speed'
+
+
+def category_names(task):
+    if task == 'hall':
+        return CATEGORY[task], '六参数数据'
+    return (CATEGORY[task],) if task in CATEGORY else ()
 
 
 def _has_dynamic_force(result, folder):
@@ -432,7 +438,7 @@ class Workpiece:
             relative=record['folder']
             task_folder=(obj.folder/relative).resolve()
             if task_folder.parent!=obj.folder:raise ValueError('工件记录包含无效任务路径')
-            if obj.layout == 2 and relative != CATEGORY.get(task):
+            if obj.layout == 2 and relative not in category_names(task):
                 raise ValueError(f'任务 {task} 的目录与当前输出结构不符')
             # Preflight for a single-experiment replacement must be read-only:
             # cancelling the dialog must not migrate results or rewrite reports.
@@ -508,7 +514,7 @@ class Workpiece:
         # fallback once; selecting a new motor must not relabel retained data.
         if self.data['measurements'] and 'legacy_context' not in self.data:
             self.data['legacy_context'] = copy.deepcopy({
-                key: self.data.get(key) for key in ('recipe', 'origin', 'origin_motion')})
+                key: self.data.get(key) for key in ('recipe', 'origin', 'origin_motion', 'position_datum')})
 
     def recipe_for(self, task):
         record = self.data['measurements'].get(task, {})
@@ -529,14 +535,15 @@ class Workpiece:
 
     def _capture_context(self):
         return copy.deepcopy({key: self.data.get(key)
-                              for key in ('recipe', 'origin', 'origin_motion')})
+                              for key in ('recipe', 'origin', 'origin_motion', 'position_datum')})
 
     def has_measurement(self, task):
         if task in self.data['measurements']:
             return True
-        folder = self.folder/CATEGORY[task]
-        if folder.is_dir() and any(folder.iterdir()):
-            return True
+        for name in category_names(task):
+            folder = self.folder/name
+            if folder.is_dir() and any(folder.iterdir()):
+                return True
         force = self.folder/FORCE_DIR
         return task == 'hall' and force.is_dir() and any(force.iterdir())
 
@@ -544,7 +551,7 @@ class Workpiece:
         record=self.data['measurements'].get(task)
         if record is None or task not in ('thrust','hall','phase_hall','elec_alignment') or record.get('state') not in ('failed','stopped'):
             raise ValueError('本项没有需要继续的断点；已完成或尚未开始的项目不能续测')
-        if self.layout == 2 and record.get('folder') != CATEGORY.get(task):
+        if self.layout == 2 and record.get('folder') not in category_names(task):
             raise ValueError('该记录不是当前输出结构，不能续测')
         folder=(self.folder/record['folder']).resolve()
         if folder.parent!=self.folder:
@@ -613,10 +620,11 @@ class Workpiece:
             folder = self.folder/CATEGORY[task]
             # Fixed names mean a new run replaces the category; keep the previous
             # attempt under 重要数据汇总/历史 instead of deleting it.
-            archived = self._archive_category(folder)
-            if archived is not None and archived_context is not None:
-                archived_context['folder'] = str(archived.relative_to(self.folder))
-                self.data.setdefault('measurement_history', []).append(archived_context)
+            for name in category_names(task):
+                archived = self._archive_category(self.folder/name)
+                if archived is not None and archived_context is not None and previous.get('folder') == name:
+                    archived_context['folder'] = str(archived.relative_to(self.folder))
+                    self.data.setdefault('measurement_history', []).append(archived_context)
             if task == 'hall':
                 # Force and Hall are one experiment, exported into two folders.
                 # Remove the old force tables from the active report immediately.
@@ -695,7 +703,7 @@ class Workpiece:
                  '<h1>'+('【模拟数据】' if info['simulated'] else '')+'工件 '+escape(info['serial'])+'</h1>',
                  '<p class="muted">'+escape(info['recipe']['motor_size'])+' · Motor '+str(info['recipe']['motor_id'])+
                  ' · 行程 0～'+str(info['recipe']['end_mm'])+' mm · '+escape(info.get('created',''))+'</p>',
-                 '<p>力与霍尔六参数共用往返采集。各实验的测量方法与结果见下表。</p>',
+                 '<p>力与霍尔位置标定共用往返采集。各实验的测量方法与结果见下表。</p>',
                  _REPORT_SHARING_NOTE]
         for task, title in _report_tasks(info['measurements']):
             record = info['measurements'].get(task, {})
@@ -748,9 +756,11 @@ class Workpiece:
         if output is None:
             summary_dir.mkdir(parents=True, exist_ok=True)
         hall_record = info['measurements'].get('hall') or {}
+        hall_name = hall_record.get('folder') or CATEGORY['hall']
+        hall_folder = self.folder/hall_name
         hall_result = hall_record.get('result') or {}
         hall_completed = hall_record.get('state') == 'completed'
-        dynamic_hall = hall_completed and _has_dynamic_force(hall_result, self.folder/CATEGORY['hall'])
+        dynamic_hall = hall_completed and _has_dynamic_force(hall_result, hall_folder)
         comparison_runs = []
         force_assessment = None
         if hall_completed:
@@ -799,7 +809,7 @@ class Workpiece:
                  '<p>本报告列示最近一次测量。上一次测量保存在“'+SUMMARY_DIR+'/历史”。'
                  '实验 1 的力学判定使用采集时的电机规格和对应行程区间。</p>',
                   _REPORT_SHARING_NOTE,
-                  '<p>'+link(SUMMARY_DIR+'/汇总.json','汇总 JSON')+link('六参数数据/结果.json','齿槽力、摩擦力与霍尔六参数结果')+
+                  '<p>'+link(SUMMARY_DIR+'/汇总.json','汇总 JSON')+link(f'{hall_name}/结果.json','齿槽力、摩擦力与霍尔位置标定结果')+
                   link('电角度标定/结果.json','电角度与推力系数结果')+
                   (link('推力系数/结果.json','历史独立推力实验') if 'thrust' in info['measurements'] else '')+
                   link('电流影响霍尔/结果.json','电流—霍尔原始结果')+'</p>']
@@ -839,7 +849,6 @@ class Workpiece:
             if task == 'hall':
                 hall_recipe = self.recipe_for(task)
                 hall_origin = self.origin_for(task)
-                hall_folder = self.folder/CATEGORY[task]
                 position_runs = None
                 if completed_dynamic:
                     from prod_hall_speed_errors import position_error_runs
@@ -849,14 +858,14 @@ class Workpiece:
                             _upgrade_hall_speed_plot(hall_folder, result, info['simulated'], comparison_runs, position_runs)
                         except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
                             parts.append('<p class="muted">多速度测量曲线更新失败：'+escape(str(exc))+'</p>')
-                parts.append('<p>'+link('六参数数据/六参数.csv','六参数表')+
-                             link('六参数数据/位置误差.csv','标定档位置误差表' if position_runs else '位置误差表')+
-                             link('六参数数据/霍尔ADC重要参数.csv','ADC重要参数')+
-                             ('' if completed_dynamic else link('六参数数据/测量曲线.png','六参数曲线'))+
-                             link('六参数数据/结果.json','结果 JSON')+'</p>')
+                parts.append('<p>'+(link(f'{hall_name}/位置补偿表.csv','0.1 mm 位置补偿表') if result.get('position_lut') else link(f'{hall_name}/六参数.csv','六参数表'))+
+                             link(f'{hall_name}/位置误差.csv','标定档位置误差表' if position_runs else '位置误差表')+
+                             link(f'{hall_name}/霍尔ADC重要参数.csv','ADC重要参数')+
+                             ('' if completed_dynamic else link(f'{hall_name}/测量曲线.png','霍尔位置误差曲线'))+
+                             link(f'{hall_name}/结果.json','结果 JSON')+'</p>')
                 if completed_dynamic:
                     parts.append('<div data-force-original>')
-                    parts.append(link('六参数数据/测量曲线.png','下载采集时的测量总图'))
+                    parts.append(link(f'{hall_name}/测量曲线.png','下载采集时的测量总图'))
                 parts.append('<p>'+link(FORCE_DIR+'/摩擦力数据.csv','摩擦力数据')+
                              link(FORCE_DIR+'/齿槽力数据.csv','齿槽力数据')+
                              link(FORCE_DIR+'/齿槽力_摩擦力.csv','合力汇总')+'</p>')
@@ -871,13 +880,13 @@ class Workpiece:
                                      f"<td>{r['cogging_peak_to_peak_N']:.4f}</td><td>{r['friction_mean_abs_N']:.4f}</td></tr>")
                     parts.append('</table>')
                 if not completed_dynamic:
-                    parts.append(_overview_image(assets, '六参数数据/测量曲线.png', task, result, info.get('simulated')))
+                    parts.append(_overview_image(assets, f'{hall_name}/测量曲线.png', task, result, info.get('simulated')))
                 if (result.get('force') or {}).get('alignment'):
                     parts.append('<h3>去回程力水平对齐</h3><p>'+escape(force_alignment_caption(result['force']))+'</p>')
-                    parts.append('<p>'+link('六参数数据/力曲线水平对齐.json','水平对齐记录')+
-                                 link('六参数数据/齿槽力_摩擦力_未对齐.csv','未对齐计算结果')+
-                                 link('六参数数据/齿槽力_摩擦力_对齐后.csv','对齐后计算结果')+'</p>')
-                    comparison = '六参数数据/去回程力_水平对齐对比.png'
+                    parts.append('<p>'+link(f'{hall_name}/力曲线水平对齐.json','水平对齐记录')+
+                                 link(f'{hall_name}/齿槽力_摩擦力_未对齐.csv','未对齐计算结果')+
+                                 link(f'{hall_name}/齿槽力_摩擦力_对齐后.csv','对齐后计算结果')+'</p>')
+                    comparison = f'{hall_name}/去回程力_水平对齐对比.png'
                     if (self.folder/comparison).is_file():
                         try:
                             model = write_force_alignment(None, result['force'], info.get('simulated'),
@@ -899,15 +908,18 @@ class Workpiece:
                         parts.append('<p class="muted">'+escape(str(note))+'</p>')
                     parts.append('</div>')
                     if result.get('speed_sweep'):
-                        parts.append(f"<p>霍尔六参数来源：设定 1 mm/s（实际指令 {sweep['hall_actual_speed_mm_s']:g} mm/s）。</p>")
+                        parts.append(f"<p>霍尔位置补偿来源：设定 1 mm/s（实际指令 {sweep['hall_actual_speed_mm_s']:g} mm/s）。</p>")
                     else:
-                        current_run = next((run for run in comparison_runs if run.get('source') == CATEGORY['hall']), None)
+                        current_run = next((run for run in comparison_runs if run.get('source') == hall_name), None)
                         if current_run:
                             parts.append(f"<p>本轮测力速度：设定 {current_run['requested_mm_s']:g} mm/s，"
                                          f"实际指令 {current_run['actual_mm_s']:g} mm/s。</p>")
                     if position_runs or result.get('series'):
                         parts.append(_hall_position_image(result, position_runs=position_runs))
                 parts.append(hall_adc_parameter_html(result, raw_force_details=completed_dynamic))
+                if result.get('position_lut'):
+                    table = result['position_lut']
+                    parts.append(f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {len(table['offset_um'])} 个位置节点。去程按磁栅减原始霍尔位置制表，回程独立验证。</p>")
                 if result.get('firmware_coefficients'):
                     parts.append(hall_parameter_reference_html(result))
                     parts.append('<table><tr><th>参数</th><th>数值</th></tr>')
@@ -1028,7 +1040,7 @@ def hall_adc_parameter_summary(result):
         values[f'{channel}_parameter_dc_counts'] = profile.get(f'{channel}_offset')
         values[f'{channel}_parameter_amplitude_counts'] = profile.get(f'{channel}_amplitude')
     source = '图1连续采集单帧原始ADC' if result.get('acquisition_mode') == 'continuous_position_trigger' else '图1停稳窗口原始ADC'
-    values['definition'] = source+'：直流分量=(最大+最小)/2，幅值=(最大−最小)/2；六参数输入值同时保留'
+    values['definition'] = source+'：直流分量=(最大+最小)/2，幅值=(最大−最小)/2；同时记录板端标定输入值'
     return values
 
 
@@ -1043,6 +1055,7 @@ def important_parameters(task, result, recipe=None):
         return parameters
     if task == 'hall':
         values = dict(hall_adc=hall_adc_parameter_summary(result))
+        if result.get('position_lut'): values['position_lut'] = result['position_lut']
         if result.get('firmware_coefficients') is not None:
             values['firmware_coefficients'] = result['firmware_coefficients']
         if result.get('speed_sweep'):
@@ -1084,7 +1097,7 @@ def hall_adc_parameter_html(result, *, raw_force_details=False):
     ]
     html = ['<h3>图1原始 ADC 重要参数（counts）</h3>',
             '<table><tr><th>通道</th><th>图1直流分量</th><th>图1幅值（半峰峰值）</th>'
-            '<th>六参数输入直流分量</th><th>六参数输入幅值</th></tr>']
+            '<th>标定输入直流分量</th><th>标定输入幅值</th></tr>']
     for channel, dc, amplitude, parameter_dc, parameter_amplitude in rows:
         html.append('<tr><td>'+channel+'</td><td>'+_fmt(dc)+'</td><td>'+_fmt(amplitude)+
                     '</td><td>'+_fmt(parameter_dc)+'</td><td>'+_fmt(parameter_amplitude)+'</td></tr>')
@@ -1172,6 +1185,15 @@ def export_measurement(folder, task, result, recipe, simulated):
     save_json(folder/'结果.json', payload)
     if task == 'hall' and result.get('hall_missing_points'):
         csv_rows(folder/'霍尔缺失测点.csv', result['hall_missing_points'])
+    if task == 'hall' and result.get('position_lut'):
+        table = result['position_lut']
+        csv_rows(folder/'位置补偿表.csv', [dict(节点=i, 霍尔原始位置mm=(table['first_index']+i)/10,
+            补偿量um=q, 对应磁栅位置mm=(table['first_index']+i)/10+q/1000, 去程实测帧数=n)
+            for i,(q,n) in enumerate(zip(table['offset_um'], table['outbound_counts']))])
+        s = result['series']
+        csv_rows(folder/'位置误差.csv', [dict(方向=d, 霍尔帧序号=seq, 霍尔时标s=t, 原始霍尔mm=x,
+            磁栅真值mm=y, 磁栅减霍尔mm=y-x, 修正后mm=z, 修正前误差mm=x-y, 修正后误差mm=z-y)
+            for d,seq,t,x,y,z in zip(s['direction'],s['hall_seq'],s['hall_mono_s'],s['raw_mm'],s['position_mm'],s['corrected_mm'])])
     if task == 'hall' and result.get('firmware_coefficients'):
         offset=result['parameter_reference']['raw_offset_mm']
         csv_rows(folder/'六参数.csv', [dict(参数=k, 数值=v,输入坐标='工件相对原始位置',板端原始位置减去mm=offset,
@@ -1203,12 +1225,12 @@ def export_measurement(folder, task, result, recipe, simulated):
         csv_rows(folder/'霍尔ADC重要参数.csv', [
             dict(通道='Sin', 图1直流分量counts=params.get('sin_dc_counts'),
                  图1幅值counts=params.get('sin_amplitude_counts'),
-                 六参数输入直流分量counts=params.get('sin_parameter_dc_counts'),
-                 六参数输入幅值counts=params.get('sin_parameter_amplitude_counts')),
+                 标定输入直流分量counts=params.get('sin_parameter_dc_counts'),
+                 标定输入幅值counts=params.get('sin_parameter_amplitude_counts')),
             dict(通道='Cos', 图1直流分量counts=params.get('cos_dc_counts'),
                  图1幅值counts=params.get('cos_amplitude_counts'),
-                 六参数输入直流分量counts=params.get('cos_parameter_dc_counts'),
-                 六参数输入幅值counts=params.get('cos_parameter_amplitude_counts'))])
+                 标定输入直流分量counts=params.get('cos_parameter_dc_counts'),
+                 标定输入幅值counts=params.get('cos_parameter_amplitude_counts'))])
     if task=='hall' and result.get('force'):
         pairs=result['force']['pairs']
         if result['force'].get('alignment'):
@@ -1450,8 +1472,8 @@ def _draw_hall_speed_errors(axes, runs, *, tag_speeds=False):
     from matplotlib.transforms import offset_copy
 
     for view, (direction, key, title) in zip(axes, (
-            ('outbound', 'outbound', '去程位置误差（共用 1 mm/s 去程拟合参数）'),
-            ('return', 'return_validation', '回程独立验证（共用 1 mm/s 去程拟合参数）'))):
+            ('outbound', 'outbound', '去程位置误差（共用 1 mm/s 去程位置标定）'),
+            ('return', 'return_validation', '回程独立验证（共用 1 mm/s 去程位置标定）'))):
         view.set_gid('hall-position-'+direction+'-by-speed')
         missing = []
         markers = ('o', 's', '^', 'D', 'v', 'P')
@@ -1518,7 +1540,7 @@ def _draw_hall_position_axes(axes, result, position_runs=None):
     fitted = s.get('fit_mask', [True] * len(directions))
     color = speed_comparison.speed_palette(speed_comparison.hall_result_speed(result)).force
     corrected_label = '修正后（局部拟合）' if result.get('hall_partial_fit') else '修正后'
-    for view, (direction, label) in zip(axes, [('outbound', '去程拟合'), ('return', '回程独立验证')]):
+    for view, (direction, label) in zip(axes, [('outbound', '去程制表' if result.get('position_lut') else '去程拟合'), ('return', '回程独立验证')]):
         rows = [(x, raw-x, corrected-x, use) for d, x, raw, corrected, use in zip(
             directions, s.get('position_mm', []), s.get('raw_mm', []), s.get('corrected_mm', []), fitted)
                 if d == direction]

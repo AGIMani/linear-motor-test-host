@@ -273,7 +273,10 @@ class BenchLink:
         return mechanics, actual_speed
 
 
-class CanLink:
+from prod_position_protocol import PositionCalibrationLink
+
+
+class CanLink(PositionCalibrationLink):
     """被测电机 CAN：命令走原工程 MotorCtrlClient，遥测由本类的接收线程解码。"""
 
     def __init__(self, cfg: dict, log=print):

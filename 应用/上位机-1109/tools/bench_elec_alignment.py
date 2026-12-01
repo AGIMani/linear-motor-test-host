@@ -1,6 +1,6 @@
 """Static electrical-angle alignment in the CURRENT firmware's Park coordinates.
 
-alpha = DRV1 = bench B; beta = DRV2 = bench A. theta_e is the PM d-axis
+alpha = DRV1 = A; beta = DRV2 = B. theta_e is the PM d-axis
 angle from +alpha towards +beta. At settled positive-d alignment theta_e
 approximately equals the excitation vector angle. No Hall feedback drives PWM.
 """
@@ -25,7 +25,7 @@ from bench_alignment_compare import validate_levels, export_comparison
 # The mother tool names the four cardinal vectors alpha+/beta+/alpha-/beta-.
 # Keep those names for backwards-compatible result folders, and add the eight
 # operator-facing vectors used by the production page.  Electrical angle is
-# measured from +alpha (DRV1 / bench B) toward +beta (DRV2 / bench A).
+# measured from +alpha (DRV1 / A) toward +beta (DRV2 / B).
 DIRECTIONS = ("alpha+", "beta+", "alpha-", "beta-")
 ANGLE_DIRECTIONS = ("angle_0", "angle_45", "angle_90", "angle_135",
                     "angle_180", "angle_m45", "angle_m90", "angle_m135")
@@ -34,14 +34,14 @@ ANGLE_DEG = {"angle_0": 0., "angle_45": 45., "angle_90": 90., "angle_135": 135.,
 ALL_DIRECTIONS = DIRECTIONS + ANGLE_DIRECTIONS
 TARGET_RAD = {"alpha+": 0., "alpha-": math.pi, "beta+": math.pi/2, "beta-": -math.pi/2}
 TARGET_RAD.update({key: math.radians(value) for key, value in ANGLE_DEG.items()})
-LABELS = {"alpha+": "α+ / DRV1 / 台架B+ / 0°", "alpha-": "α− / DRV1 / 台架B− / 180°",
-          "beta+": "β+ / DRV2 / 台架A+ / +90°", "beta-": "β− / DRV2 / 台架A− / −90°"}
+LABELS = {"alpha+": "α+ / DRV1 / A+ / 0°", "alpha-": "α− / DRV1 / A− / 180°",
+          "beta+": "β+ / DRV2 / B+ / +90°", "beta-": "β− / DRV2 / B− / −90°"}
 LABELS.update({key: f"{value:+g}° 电角度" if value else "0° 电角度" for key, value in ANGLE_DEG.items()})
 PWM_SAMPLE_MARGIN = 512  # Each energized input stays high through OC4=32 and the two current ADC ranks.
 MAX_ALIGNMENT_DIFF = 4199 - 2*PWM_SAMPLE_MARGIN
 WAVEFORM_ID = "centered_pair_current_sampling_v2"
 
-DEFINITION = "theta_e = PM d-axis angle from +alpha(DRV1/bench B) towards +beta(DRV2/bench A); theta_i = current-vector angle in the same frame; settled positive-d alignment assumes theta_e approximately theta_i."
+DEFINITION = "theta_e = PM d-axis angle from +alpha(DRV1/A) towards +beta(DRV2/B); theta_i = current-vector angle in the same frame; settled positive-d alignment assumes theta_e approximately theta_i."
 
 
 def wrap(angle):
@@ -226,8 +226,8 @@ def hall_values(sample, config):
     # Preserve BOTH magnitudes; use zero for the unexcited near-zero phase only.
     alpha_diff = sample.ccr[0]-sample.ccr[1]
     beta_diff = sample.ccr[3]-sample.ccr[2]
-    alpha_magnitude = sample.ib_raw*sample.a_per_count
-    beta_magnitude = sample.ia_raw*sample.a_per_count
+    alpha_magnitude = sample.ia_raw*sample.a_per_count
+    beta_magnitude = sample.ib_raw*sample.a_per_count
     alpha = math.copysign(alpha_magnitude, alpha_diff) if alpha_diff else 0.
     beta = math.copysign(beta_magnitude, beta_diff) if beta_diff else 0.
     sin_delta = delta(alpha, config["profile"]["table"]["Sin"])
@@ -383,10 +383,10 @@ class AlignmentRun(PwmHallRun):
         for sample in samples:
             if not self.config.get('jog_only') and not hall_values(sample, self.config)["hall_angle_valid"]:
                 raise RuntimeError("归一化霍尔矢量幅值过小，角度无效")
-            alpha = sample.ib_raw * sample.a_per_count
-            beta = sample.ia_raw * sample.a_per_count
-            checks = ((alpha, alpha_expected, "DRV1/α/台架B"),
-                      (beta, beta_expected, "DRV2/β/台架A"))
+            alpha = sample.ia_raw * sample.a_per_count
+            beta = sample.ib_raw * sample.a_per_count
+            checks = ((alpha, alpha_expected, "DRV1/α/A"),
+                      (beta, beta_expected, "DRV2/β/B"))
             for current, expected, driver in checks:
                 if expected and current < self.config["min_current_A"]:
                     raise RuntimeError(f"励磁相实测电流不足：{driver}={current:.4f} A（实际CCR={sample.ccr}），"
@@ -630,7 +630,7 @@ class AlignmentRun(PwmHallRun):
                        inactive_current_angle_bound_deg=math.degrees(math.atan2(max(idle), min(active))),
                        hall_sin_raw=st.fmean(s.hall_sin for s in samples), hall_cos_raw=st.fmean(s.hall_cos for s in samples),
                        hall_sin_before=st.fmean(s.hall_sin for s in before), hall_cos_before=st.fmean(s.hall_cos for s in before),
-                       drv1_current_raw_mean=st.fmean(s.ib_raw for s in samples), drv2_current_raw_mean=st.fmean(s.ia_raw for s in samples),
+                       drv1_current_raw_mean=st.fmean(s.ia_raw for s in samples), drv2_current_raw_mean=st.fmean(s.ib_raw for s in samples),
                        temperature_C=st.fmean(s.temperature_C for s in samples), a_per_count=samples[-1].a_per_count,
                        current_table_extrapolated=any(v["current_table_extrapolated"] for v in values),
                        sample_count=len(samples), sample_first=samples[0].sample_seq, sample_last=samples[-1].sample_seq,

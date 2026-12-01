@@ -172,7 +172,7 @@ class SimulatedHallIntegrationTests(unittest.TestCase):
                     self.assertEqual(app.sequence.current,'phase_hall')
                     self.assertEqual(app.session.data['measurements']['hall']['state'],'completed')
                     error.assert_not_called();warning.assert_not_called()
-                result_path=app.session.folder/'六参数数据/结果.json'
+                result_path=app.session.folder/'位置补偿表数据/结果.json'
                 result=json.loads(result_path.read_text(encoding='utf-8'))
                 self.assertNotIn('speed_sweep', result)
                 self.assertFalse((result_path.parent/'三档往返.json').exists())

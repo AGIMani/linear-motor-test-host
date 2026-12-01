@@ -45,7 +45,7 @@ def verify(output=None, *, fast=False):
                     workers.append(worker)
                     log('开始测量', worker.task)
                     if worker.task == 'elec_alignment':
-                        hf = app.session.folder/'六参数数据'
+                        hf = app.session.folder/'位置补偿表数据'
                         ready, issue = result_ready('hall', read(hf/'结果.json'), hf)
                         assert ready, issue
                         assert not (hf/PLAN).exists()
@@ -84,7 +84,7 @@ def verify(output=None, *, fast=False):
             assert [w.task for w in workers]==list(ORDER) and all(w.state=='completed' for w in workers)
             assert app.zero_ready and app.hall_setup_pending and app.hall_flash_success.get()
             root = app.session.folder
-            hf = root/'六参数数据'
+            hf = root/'位置补偿表数据'
             result = read(hf/'结果.json')
             assert 'speed_sweep' not in result
             assert not any((hf/name).exists() for name in (PLAN, PASS, '分速度测量'))
@@ -98,10 +98,16 @@ def verify(output=None, *, fast=False):
             assert all(r['force_samples']=='1' and r['stationary']=='False' and r['valid_pair']=='True' for r in rows)
             stats = [(REFERENCE, config['actual_speed_mm_s'], dict(legs))]
             params = read(root/'重要数据汇总/汇总.json')['measurements']['hall']['parameters']
-            assert result['hall_fitted'] and result['firmware_coefficients'] == params['firmware_coefficients']
+            from prod_position_lut import valid_table
+            assert result['hall_fitted'] and valid_table(result['position_lut'])
+            assert result['position_lut'] == params['position_lut']
             assert params['requested_speed_mm_s'] == REFERENCE
             report_path = app.session.report_path()
             assert report_path.is_file()
+            from prod_force_acceptance import REPORT_ANCHOR
+            html = report_path.read_text(encoding='utf-8')
+            assert f'id="{REPORT_ANCHOR}"' in html and '0.1 mm 位置补偿表' in html
+            assert params['force_acceptance']['runs']
             measurements = app.session.data['measurements']
             assert 'thrust' not in measurements
             vector = measurements['elec_alignment']
@@ -110,7 +116,7 @@ def verify(output=None, *, fast=False):
             ready, issue = result_ready('elec_alignment', scan, vector_folder)
             meta = scan['force_compensation']
             assert meta['state'] == 'applied' and meta['speed_mm_s'] == REFERENCE
-            assert 'sweep_id' not in meta and meta['source'] == '六参数数据/结果.json'
+            assert 'sweep_id' not in meta and meta['source'] == '位置补偿表数据/结果.json'
             assert meta['valid_samples'] > 0 and (vector_folder/'校正扫描力.csv').stat().st_size > 100
             assert len(read(vector_folder/'结果.json')['thrust_points']) == 8
             assert ready, issue
@@ -126,7 +132,7 @@ def verify(output=None, *, fast=False):
             save_json(output/'验证结果.json',dict(simulated=True,sequence=app.sequence.states,events=events,
                 speed_samples=stats,hall_reference_speed_mm_s=REFERENCE,thrust_positions=len(scan['thrust_points']),
                 vector_legs=len(scan['complete_scans']), angle_period_mm=scan['fit']['electrical_period_mm'],
-                hall_coefficients=params['firmware_coefficients'],report=str(report_path)))
+                position_lut=params['position_lut'],report=str(report_path)))
     finally:
         app.destroyed=True
         for w in (app.job,app.alignment_job,app.phase_job):

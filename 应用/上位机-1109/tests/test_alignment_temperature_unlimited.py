@@ -24,7 +24,7 @@ from bench_rs485 import Reading
 def pwm(temperature=95., t=100., seq=1):
     return PwmSample(t=t,host_s=t+1000.,command_seq=1,sample_seq=seq,
         active=1,position_loop=0,current_loop=0,off_mask=0,ccr=vector_ccr(0,3800),
-        ib_raw=1000,ia_raw=0,hall_sin=2048,hall_cos=2048,temperature_C=temperature,
+        ia_raw=1000,ib_raw=0,hall_sin=2048,hall_cos=2048,temperature_C=temperature,
         a_per_count=.001,fault_flags=0,device_ms=seq,watchdog_ms=500,period=4199,raw_hex='')
 
 
@@ -113,7 +113,7 @@ class AlignmentRunTemperatureTests(unittest.TestCase):
     @patch('bench_elec_scale.time.monotonic',return_value=100.)
     def test_current_driver_fault_and_stale_telemetry_still_stop(self,_clock):
         run = self.run_fixture()
-        for bad in (replace(pwm(),ib_raw=4501),replace(pwm(),fault_flags=2),
+        for bad in (replace(pwm(),ia_raw=4501),replace(pwm(),fault_flags=2),
                     replace(pwm(),fault_flags=8),replace(pwm(),t=99.),
                     replace(pwm(),temperature_C=math.nan),replace(pwm(),current_loop=1)):
             with self.subTest(sample=bad),self.assertRaises(RuntimeError):run.check(bad)
@@ -146,7 +146,7 @@ class AlignmentRunTemperatureTests(unittest.TestCase):
             c,ps,ss=self.window_fixture()
             if defect=='nan':ps[3]=replace(ps[3],temperature_C=math.nan)
             elif defect=='fault':ps[3]=replace(ps[3],fault_flags=8)
-            elif defect=='current':ps[3]=replace(ps[3],ib_raw=4501)
+            elif defect=='current':ps[3]=replace(ps[3],ia_raw=4501)
             else:c['temperature_limit_C']=80.
             with self.subTest(defect=defect),self.assertRaises(ValueError):
                 window_point(ps,ss,0.,c,100.,100.3)

@@ -116,7 +116,7 @@ extern volatile float gHallSinCompensatedCounts;
 extern volatile float gHallCosUsedCounts;
 
 void Hall_Angle_Init(void);
-/* Driver order remains DRV1, DRV2; bench B=DRV1 -> Sin, A=DRV2 -> Cos.
+/* Driver order remains DRV1, DRV2; A=DRV1 -> Sin, B=DRV2 -> Cos.
  * Signed measured currents from the SAME ADC sequence.
  * Active flag means both inputs are finite and compensation is enabled.
  * Non-finite inputs bypass only their own channel. */

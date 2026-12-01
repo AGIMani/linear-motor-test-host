@@ -143,6 +143,7 @@ def prepare_points(points, samples, profile, current_limit=30., *, require_raw_f
 def reference_hall_result(result):
     """Use the same workpiece input for curves AND parameters; migrate old board fits once."""
     result=copy.deepcopy(result)
+    if result.get('position_lut'):return result
     series=result.get('series')
     if not series or not series.get('raw_mm'):return result
     raw=np.asarray(series.get('raw_absolute_mm',series['raw_mm']),dtype=float)
@@ -416,13 +417,16 @@ def analyze_capture(folder, task, settings):
     profile.setdefault('motor_size', capture_config.get('motor_size') or
                        capture_config.get('source_motor_size'))
     samples=read_csv(folder/'point_hall_samples.csv')
-    matrix, truth, phases, directions = prepare_points(points, samples,
-                                profile, float(settings['passive_current_limit_counts']),
-                                require_raw_frames=not metadata.get('simulated',False),
-                                acquisition_mode=acquisition_mode)
     if task != 'hall':
-        raise ValueError('只支持霍尔六参数计算')
-    result=fit_hall(matrix, truth, phases, directions, profile, settings)
+        raise ValueError('只支持霍尔位置标定')
+    if 'position_datum' in capture_config:
+        from prod_position_lut import make_result
+        result = make_result(folder, metadata, profile, settings)
+    else:
+        matrix, truth, phases, directions = prepare_points(points, samples, profile,
+            float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
+            acquisition_mode=acquisition_mode)
+        result = fit_hall(matrix, truth, phases, directions, profile, settings)
     if acquisition_mode == 'continuous_position_trigger':
         result['acquisition_mode'] = acquisition_mode
         result['fit'] = result['fit'].replace('去程停稳点等权拟合；逐帧基函数先求均值',
@@ -435,7 +439,7 @@ def analyze_capture(folder, task, settings):
             result['notes'].append(
                 f'连续采集缺少 {len(missing)} 个霍尔测点（点号 '+
                 '、'.join(str(item['point_index']) for item in missing)+
-                f'）；按其余 {len(points)} 个原始有效测点拟合，缺点不补值，全行程完整性需复核')
+                f'）；已记录 {len(points)} 个有效触发点，全行程完整性需复核')
     if skipped:
         result.update(skipped_count=len(skipped), skipped_points=skipped, quality_valid=False)
         result['notes'].append(f'因补走无进展跳过 {len(skipped)} 个测点；仅按有效点拟合，全行程结果存在缺测')
@@ -443,6 +447,9 @@ def analyze_capture(folder, task, settings):
         definition='magnetic_truth_mm = magnetic_relative_mm',
         raw_definition='source Hall position with angle_sign already applied; one outbound zero shared by both legs',
         method='captured workpiece coordinates; no fitted direction, scale or return-leg zero adjustment')
+    if result.get('position_lut'):
+        result['comparison_frame'] = dict(version=3, definition='板端未补偿位置、同一时刻磁栅工件真值',
+                                          datum=capture_config['position_datum'])
     result['hall_adc']=hall_adc_series(points,samples, acquisition_mode=acquisition_mode)
     result['adc_source']='CAN TLM3 字节 44～45 Sin、46～47 Cos，小端 uint16；原始 ADC counts，不换算为 mm'
     return result

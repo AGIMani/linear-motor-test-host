@@ -59,7 +59,7 @@ class AnglePlotTests(unittest.TestCase):
             renderer = canvas.get_renderer()
             self.assertIn('中电机', fig.texts[0].get_text())
             self.assertIn('2026年11月20日 15:23', fig.texts[1].get_text())
-            self.assertIn('DRV1，台架 B', fig.texts[1].get_text())
+            self.assertIn('FOC A/α 轴为 0°（DRV1）', fig.texts[1].get_text())
             for artist in fig.texts:
                 self.assertLessEqual(artist.get_window_extent(renderer).xmax, fig.bbox.xmax+1)
             with tempfile.TemporaryDirectory() as tmp:

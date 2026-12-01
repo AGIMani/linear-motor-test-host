@@ -1,4 +1,4 @@
-"""0x206 CCR scans with optional measured-current feedback. A=DRV2, B=DRV1."""
+"""0x206 CCR scans with optional measured-current feedback. A=DRV1, B=DRV2."""
 from collections import deque
 from dataclasses import asdict, dataclass
 import csv
@@ -41,7 +41,7 @@ def phase_ccr(phase, target, period=4199):
         return (0, 0, 0, 0)
     in1 = (period + int(target)) // 2
     in2 = in1 - int(target)
-    return (0, 0, in2, in1) if phase == 1 else (in1, in2, 0, 0)
+    return (in1, in2, 0, 0) if phase == 1 else (0, 0, in2, in1)
 
 
 @dataclass(frozen=True)
@@ -55,8 +55,8 @@ class PwmSample:
     current_loop: int
     off_mask: int
     ccr: tuple
-    ib_raw: int  # DRV1 = B, consistent with reference page
-    ia_raw: int  # DRV2 = A
+    ia_raw: int  # DRV1 = A (matches firmware FOC/TLM)
+    ib_raw: int  # DRV2 = B (matches firmware FOC/TLM)
     hall_sin: int
     hall_cos: int
     temperature_C: float
@@ -69,8 +69,8 @@ class PwmSample:
     diagnostics_present: bool = False
     nfault_mask: int = 0
     spi_valid_mask: int = 0
-    fault_summary_b: int = 0
     fault_summary_a: int = 0
+    fault_summary_b: int = 0
     spi_variant: int = 7
     fault_history_present: bool = False
     last_fault_flags: int = 0
@@ -78,11 +78,11 @@ class PwmSample:
 
     @property
     def ia_A(self):
-        return self.ia_raw*self.a_per_count*(1 if self.ccr[3] > self.ccr[2] else -1 if self.ccr[3] < self.ccr[2] else 1)
+        return self.ia_raw*self.a_per_count*(1 if self.ccr[0] > self.ccr[1] else -1 if self.ccr[0] < self.ccr[1] else 1)
 
     @property
     def ib_A(self):
-        return self.ib_raw*self.a_per_count*(1 if self.ccr[0] > self.ccr[1] else -1 if self.ccr[0] < self.ccr[1] else 1)
+        return self.ib_raw*self.a_per_count*(1 if self.ccr[3] > self.ccr[2] else -1 if self.ccr[3] < self.ccr[2] else 1)
 
 
 def decode_snapshot(data, t=None):
@@ -91,7 +91,7 @@ def decode_snapshot(data, t=None):
     seq, sample = struct.unpack_from("<II", data, 4)
     active, pos, current, mask = data[12:16]
     ccr = struct.unpack_from("<4H", data, 16)
-    rb, ra, sin, cos = struct.unpack_from("<4H", data, 24)
+    ra, rb, sin, cos = struct.unpack_from("<4H", data, 24)
     temp, scale = struct.unpack_from("<ff", data, 32)
     fault, tick = struct.unpack_from("<II", data, 40)
     watchdog, period = struct.unpack_from("<II", data, 52)
@@ -100,7 +100,7 @@ def decode_snapshot(data, t=None):
             or not math.isfinite(temp) or not math.isfinite(scale) or not 0 < scale < .01):
         raise ValueError("PWM读回数值无效")
     return PwmSample(time.monotonic() if t is None else t, time.time(), seq, sample,
-                     active, pos, current, mask, ccr, rb, ra, sin, cos, temp, scale,
+                     active, pos, current, mask, ccr, ra, rb, sin, cos, temp, scale,
                      fault, tick, watchdog, period, data.hex(),
                      bool(data[60] & 0x80), data[60] & 3, data[61] & 3, data[62], data[63],
                      (data[60] >> 2) & 7,
@@ -380,7 +380,7 @@ class PwmHallRun:
             return self.manual_override
         if self.phase_pair is not None:
             in1, in2 = self.phase_pair
-            return (0, 0, in2, in1) if self.phase == 1 else (in1, in2, 0, 0)
+            return (in1, in2, 0, 0) if self.phase == 1 else (0, 0, in2, in1)
         return phase_ccr(self.phase, self.target)
 
     def send(self, command, new=True, *, query_after_write=True):
@@ -602,14 +602,14 @@ class PwmHallRun:
         for phase in self.config["phases"]:
             self.phase = phase
             channel = "ia_A" if phase == 1 else "ib_A"
-            label = "A(DRV2)" if phase == 1 else "B(DRV1)"
+            label = "A(DRV1)" if phase == 1 else "B(DRV2)"
             zero = self.sample_block((0, 0))
             plus = self.sample_block(pair_from_diff(diff))
             minus = self.sample_block(pair_from_diff(-diff))
             i0, ip, im = (self._block_mean(b, channel) for b in (zero, plus, minus))
-            sin0, cosp = self._block_mean(zero, "hall_cos"), self._block_mean(zero, "hall_sin")
-            d_sin = max(abs(self._block_mean(b, "hall_cos")-sin0) for b in (plus, minus))
-            d_cos = max(abs(self._block_mean(b, "hall_sin")-cosp) for b in (plus, minus))
+            sin0, cosp = self._block_mean(zero, "hall_sin"), self._block_mean(zero, "hall_cos")
+            d_sin = max(abs(self._block_mean(b, "hall_sin")-sin0) for b in (plus, minus))
+            d_cos = max(abs(self._block_mean(b, "hall_cos")-cosp) for b in (plus, minus))
             hall_moved = max(d_sin, d_cos) >= hall_gate
             sign_ok = (ip >= min_a and im <= -min_a)
             present = abs(ip) >= min_a or abs(im) >= min_a
@@ -694,7 +694,7 @@ class PwmHallRun:
         live_delta = 0
         if self.power_active and self.latest is not None and self.latest.active:
             ccr = self.latest.ccr
-            live_delta = ccr[3]-ccr[2] if self.phase == 1 else ccr[0]-ccr[1]
+            live_delta = ccr[0]-ccr[1] if self.phase == 1 else ccr[3]-ccr[2]
         magnitude = abs(live_delta) if goal and live_delta*target_A > 0 else 0
         step = int(feedback['max_step_ccr'])
         previous_adjustment = 0
@@ -907,11 +907,11 @@ class PwmHallRun:
             raise RuntimeError("本点不同ADC序号样本不足5帧，已保存原始数据")
         amps = [s.ia_A if self.phase == 1 else s.ib_A for s in samples]
         row = dict(step=self.step, phase="A" if self.phase == 1 else "B", leg=leg,
-                   target_ccr=self.target, ccr_confirmed=True,
+                   target_ccr=self.target, ccr_confirmed=True, phase_a_driver='DRV1',
                    ccr_pa0=samples[-1].ccr[0], ccr_pa1=samples[-1].ccr[1], ccr_pa25=samples[-1].ccr[2], ccr_pa22=samples[-1].ccr[3],
                    measured_A=st.mean(amps), current_std_A=st.pstdev(amps),
-                   hall_sin=st.mean(s.hall_cos for s in samples), hall_cos=st.mean(s.hall_sin for s in samples),
-                   hall_sin_std=st.pstdev(s.hall_cos for s in samples), hall_cos_std=st.pstdev(s.hall_sin for s in samples),
+                   hall_sin=st.mean(s.hall_sin for s in samples), hall_cos=st.mean(s.hall_cos for s in samples),
+                   hall_sin_std=st.pstdev(s.hall_sin for s in samples), hall_cos_std=st.pstdev(s.hall_cos for s in samples),
                    ia_A=st.mean(s.ia_A for s in samples), ib_A=st.mean(s.ib_A for s in samples),
                    ia_raw_mean=st.mean(s.ia_raw for s in samples), ib_raw_mean=st.mean(s.ib_raw for s in samples),
                    sample_count=len(samples), sample_first=samples[0].sample_seq, sample_last=samples[-1].sample_seq,
@@ -974,7 +974,7 @@ class PwmHallRun:
 
     def write_config(self):
         document = dict(config=self.config, control="Direct 0x206 timer CCR assignments, no ampere target or host current controller; firmware position/current loops disabled; no HIC1 or SPI health-check handshake",
-                        phase_mapping="Reference PWM page: A=DRV2 (PA22,PA25 legacy names); B=DRV1 (PA0,PA1). Actual pins A PB3/PA15, B PB4/PB8.",
+                        phase_mapping="Unified FOC mapping: A=DRV1 (PA0,PA1 legacy names; actual pins PB4/PB8); B=DRV2 (PA22,PA25 legacy names; actual pins PB3/PA15).",
                         pwm="Explicit IN1/IN2 list passed unchanged to original PWM function; inactive phase and OFF baseline=(0,0). Legacy delta profiles retained for old saved configurations only.",
                         alignment="Interrupt-locked snapshot of one latest injected ADC sequence plus timer CCR registers. ADC rank conversions are sequential. Host timestamp is reception, not hardware timestamp.",
                         current_sign="IPROPI magnitude signed by actual CCR difference; both unsigned ADC values retained; no Hall compensation applied to raw Sin/Cos",

@@ -127,7 +127,7 @@ def make_angle_figure(result, *, config=None, workpiece=None, timestamp=None, si
         title = ('【模拟】' if simulated else '') + (str(motor)+' ' if motor else '') + 'D 轴电角度与磁栅位置'
         fig.set_label(title)
         fig.text(.066, .971, title, va='top', color=_INK, fontsize=20, weight='bold')
-        info = [stamp, '工件 '+str(serial) if serial else '', 'FOC A/α 轴为 0°（DRV1，台架 B）']
+        info = [stamp, '工件 '+str(serial) if serial else '', 'FOC A/α 轴为 0°（DRV1）']
         sign, iq = config.get('peak_sign'), config.get('force_q_sign')
         if sign in (-1, 1) and iq in (-1, 1):
             info.append(('正力峰' if sign > 0 else '负力峰')+'按 '+('+Iq' if sign*iq > 0 else '−Iq')+' 处理')

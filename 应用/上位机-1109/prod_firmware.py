@@ -20,7 +20,7 @@ from typing import Any, Mapping
 FIRMWARE_DIRECTORIES = {'unified': '统一测试固件', 'original': '原版固件'}
 # Bundled baseline, retained for offline fixtures; live acceptance uses the
 # exact flashed bytes and the resulting APP readback, not this version list.
-UNIFIED_VERSIONS = {False: 0x01008005, True: 0x01018005}
+UNIFIED_VERSIONS = {False: 0x0100801B, True: 0x0101801B}
 OTA_SLOT_BASES = {'A': 0x08005000, 'B': 0x08012800}
 OTA_SLOT_BYTES = 0xD800
 LEGACY_TEST_KINDS = {'force', 'current', 'alignment', 'angle'}
