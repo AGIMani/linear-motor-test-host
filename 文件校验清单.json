@@ -13,8 +13,8 @@
       "sha256": "ef104442f4440835a5c83ad690148411f037891ed0c791870303c1afe8cf8791"
     },
     "README.md": {
-      "bytes": 10596,
-      "sha256": "ab1a037153f48897c00dc3fa3c6365e9a952504cf8ce385df982bf67de8f3824"
+      "bytes": 6057,
+      "sha256": "05c7d31c020b69cde941535401cbc45bc502158e063e90030057ca314563f0d0"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
