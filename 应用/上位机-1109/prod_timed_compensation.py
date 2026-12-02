@@ -153,7 +153,7 @@ def verified_directional_force_pairs(raw_folder, config):
         if abs(_num(row['step_mm']) - config['step_mm']) > 1e-9:
             raise ValueError('同向力基线的原始步距与测试配置不一致')
         if any(str(row.get(field, '')).lower() not in ('true', '1') for field in ('fresh_force', 'cruise')):
-            row['valid_pair'] = False
+            row['position_verified'] = False
             continue
         sequence = (int(row.get('capture_segment') or 0), int(row['force_seq']))
         if sequence in seen_sequences:
@@ -161,7 +161,7 @@ def verified_directional_force_pairs(raw_folder, config):
         seen_sequences.add(sequence)
         position = _num(row['position_mm'])
         if _lookup(legs, row, 'force_mono_s', position, 0.) is None:
-            row['valid_pair'] = False
+            row['position_verified'] = False
 
     pairs = _force_pairs(rows)
     required = max(MIN_POINTS, math.ceil(len(planned) / len(DIRECTIONS) * CRITERIA['min_coverage']))

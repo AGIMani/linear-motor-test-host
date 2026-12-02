@@ -20,6 +20,16 @@ def params_from_extrema(values):
 
 from prod_report import save_json
 
+ADC_ZERO_POSITION_TOLERANCE_MM = 0.05
+
+
+def _require_adc_zero_position(service, tolerance_mm, message):
+    from bench_travel import stable_scale
+    position = stable_scale(service).value
+    # Allow for roundoff when subtracting the absolute ruler position and its reference.
+    if abs(position) > tolerance_mm + 1e-9:
+        raise ValueError(f'{message}（当前相对位置 {position:+.4f} mm，允许 ±{tolerance_mm:g} mm）')
+
 
 class HallAdcPreflightError(ValueError):
     """A full-stroke capture cannot use the current telemetry source."""
@@ -362,7 +372,8 @@ class HallSetupPanel:
                 if not self.hall_setup_power_off.get():raise ValueError('保存前请确认允许程序关闭驱动并校验电流')
                 values=validate_params(pending['values'])
             else:values=None
-            zero_tolerance = float(self.config_data['bench'].get('manual_arrival_mm', .03))
+            zero_tolerance = min(ADC_ZERO_POSITION_TOLERANCE_MM,
+                                 float(self.config_data['bench'].get('manual_arrival_mm', ADC_ZERO_POSITION_TOLERANCE_MM)))
             self.hall_setup_cancel.clear()
         except Exception as exc:self.notify(str(exc));return
         self.hall_setup_status.set('正在下发并回读校验…' if save else '正在读取板端生效参数…')
@@ -387,17 +398,16 @@ class HallSetupPanel:
                     origin = getattr(self.bench, 'position_datum', None)
                     if isinstance(origin, dict):
                         from struct import pack
-                        from bench_travel import stable_scale
                         previous, _ = self.can.read_hall_parameters()
                         if pack('<4f', *previous) != pack('<4f', *values):
-                            if abs(stable_scale(self.bench.service).value) > min(.03, zero_tolerance):
-                                raise ValueError('请先回到工件零点再更改 ADC 参数，以便同步重算霍尔零角')
+                            _require_adc_zero_position(self.bench.service, zero_tolerance,
+                                '请先回到工件零点再更改 ADC 参数，以便同步重算霍尔零角')
                             rebase_started = True
                             self.bench.position_datum = None
                     actual,source=self.can.save_hall_parameters(values,cancel=self.hall_setup_cancel)
                     if rebase_started:
-                        if abs(stable_scale(self.bench.service).value) > min(.03, zero_tolerance):
-                            raise ValueError('ADC 参数已保存，工件位置发生变化，请返回起点重新设零')
+                        _require_adc_zero_position(self.bench.service, zero_tolerance,
+                            'ADC 参数已保存，工件位置发生变化，请返回起点重新设零')
                         proof = self.can.recalculate_position_zero()
                         self.bench.position_datum = dict(proof, reference_mm=self.bench.reference_mm, axis_sign=self.bench.axis_sign)
                 else:actual,source=self.can.read_hall_parameters()

@@ -14,7 +14,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from prod_dynamic_sampling import read_analysis_force_rows
-from prod_force_alignment import ALGORITHM
+from prod_analysis import located_force
+from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION
 from prod_dynamic_speed import resolve_speed
 from prod_force_speed_comparison import hall_result_speed, speed_label, speed_palette
 from prod_recipes import production_config
@@ -217,7 +218,8 @@ class ManualForceAlignmentPanel:
             return copy.deepcopy(self._manual_force_result)
         force = result.get('force') or {}
         aligned = force.get('alignment') or {}
-        if (source and force.get('pairs') and aligned.get('algorithm') == ALGORITHM and not aligned.get('input_sha256')
+        if (source and force.get('pairs') and aligned.get('algorithm') == ALGORITHM and aligned.get('revision') == ALIGNMENT_REVISION
+                and not aligned.get('input_sha256')
                 and aligned.get('status') in ('applied', 'no_shift', 'measured_position')
                 and not (source['folder']/'力测点速度复核.json').is_file()):
             # A saved official fit without a fingerprint still owns the displayed pairs.
@@ -325,7 +327,7 @@ class ManualForceAlignmentPanel:
                 points = []
                 direction = 'outbound' if prefix == 'forward' else 'return'
                 for row in raw_rows:
-                    if row.get('direction') != direction or str(row.get('valid_pair', '')).lower() not in ('true', '1'):
+                    if row.get('direction') != direction or not located_force(row):
                         continue
                     try:
                         x, y = float(row['position_mm']), float(row['force_N'])

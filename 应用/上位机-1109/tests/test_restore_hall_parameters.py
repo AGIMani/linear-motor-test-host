@@ -183,6 +183,58 @@ class RestoreHallParametersUITests(unittest.TestCase):
             self.assertFalse(receipt['simulated'])
             self.assertEqual(tuple(receipt['values']), VALUES)
 
+    def test_zero_tolerance_before_and_after_adc_flash(self):
+        app = self.app
+        node = int(app.motor.get())
+        bench = Mock(running=True, reference_mm=1535.539, axis_sign=1)
+        can = Mock(running=True, client=object(), motor_id=node, channel=app.channel.get().strip())
+        original = dict(datum=1, zero_rad=.2, node=node)
+        proof = dict(datum=2, zero_rad=.3, node=node)
+        can.read_hall_parameters.return_value = ((2000., 2000., 300., 300.), 1)
+        can.save_hall_parameters.return_value = (VALUES, 1)
+        can.recalculate_position_zero.return_value = proof
+        # These encoder readings represent exactly 0.050 mm on the ruler.
+        edge = 1535.053 - 1535.003
+        with (patch.object(app, 'simulate', False), patch.object(app, 'bench', bench),
+              patch.object(app, 'can', can), patch('bench_stepper.wait_stopped'),
+              patch('bench_travel.stable_scale') as scale):
+            app.hall_setup_pending = dict(scope=app._hall_setup_scope(), simulated=False,
+                restored=True, values=VALUES, folder=str(self.folder))
+            manual = app.hall_setup_save_button.invoke
+            automatic = app._sequence_prepare_hall_flash
+            cases = (
+                (automatic, .038, .038, 'ok', .05),
+                (manual, edge, -edge, 'ok', None),
+                (automatic, -edge, edge, 'ok', .05),
+                (automatic, .0501, 0., 'before', .05),
+                (manual, -.0501, 0., 'before', .10),
+                (manual, 0., .0501, 'after', .05),
+                (automatic, 0., -.0501, 'after', .05),
+                (manual, .038, 0., 'before', .02),
+            )
+            for run, before, after, outcome, manual_tolerance in cases:
+                with self.subTest(before=before, after=after, outcome=outcome, manual=manual_tolerance):
+                    config = app.config_data['bench']
+                    if manual_tolerance is None:
+                        config.pop('manual_arrival_mm', None)
+                    else:
+                        config['manual_arrival_mm'] = manual_tolerance
+                    can.reset_mock()
+                    bench.position_datum = original.copy()
+                    app.sequence_hall_flash_started = False
+                    scale.side_effect = [Mock(value=before), Mock(value=after)]
+                    run()
+                    self.assertEqual(can.save_hall_parameters.call_count, int(outcome != 'before'))
+                    self.assertEqual(can.recalculate_position_zero.call_count, int(outcome == 'ok'))
+                    if outcome == 'ok':
+                        self.assertEqual(bench.position_datum, dict(proof, reference_mm=bench.reference_mm, axis_sign=1))
+                        self.assertTrue(app.hall_flash_success.get())
+                    else:
+                        self.assertEqual(bench.position_datum, original if outcome == 'before' else None)
+                        self.assertIn('工件零点' if outcome == 'before' else '返回起点', app.hall_setup_status.get())
+                        self.assertIn(f'{(before if outcome == "before" else after):+.4f} mm', app.hall_setup_status.get())
+                        self.assertIn('±0.02 mm' if manual_tolerance == .02 else '±0.05 mm', app.hall_setup_status.get())
+
     def test_firmware_handoff_does_not_restore_historical_candidate(self):
         app = self.app
         app.sim_can_connected = False

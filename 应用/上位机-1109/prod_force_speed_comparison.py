@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import NamedTuple
 from prod_dynamic_route import KEY as START_KEY, start_endpoint
 from prod_dynamic_sampling import read_analysis_force_rows
+from prod_analysis import located_force
 
 MODE = 'continuous_position_trigger'
 STEM = '齿槽力与摩擦力_多速度对比'
@@ -14,7 +15,7 @@ RELATIVE_PNG = '重要数据汇总/'+STEM+'.png'
 ROUNDTRIP_STEM = '去程力与回程力_多速度对比'
 ROUNDTRIP_RELATIVE_PNG = '重要数据汇总/'+ROUNDTRIP_STEM+'.png'
 ZERO_COLOR = '#d62728'
-PLOT_VERSION = 'force-speed-overview-v5-spatial'
+PLOT_VERSION = 'force-speed-overview-v6-located'
 
 
 class CurvePalette(NamedTuple):
@@ -117,9 +118,7 @@ def _raw_force_points(capture, pairs, config):
                 position, force = _finite(row.get('position_mm')), _finite(row.get('force_N'))
                 target = _finite(row.get('target_stroke_mm'))
                 step = _finite(row.get('step_mm', config.get('step_mm', .3)))
-                valid = (str(row.get('valid_pair', '')).strip().lower() in ('true', '1')
-                         and _index(row.get('force_samples', 1)) == 1
-                         and position is not None and force is not None and target is not None
+                valid = (located_force(row) and target is not None
                          and step is not None and step > 0)
                 points.append(dict(direction=direction, position_mm=position, force_N=force,
                     target_stroke_mm=target, valid=valid, step_mm=step,

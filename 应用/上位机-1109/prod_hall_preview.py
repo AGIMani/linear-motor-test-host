@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import numpy as np
 
-from prod_analysis import roundtrip_pairs
+from prod_analysis import located_force, roundtrip_pairs
 from prod_calibration import prepare_points
 from prod_force_speed_comparison import speed_palette
 
@@ -39,11 +39,6 @@ def restore_preview(points, samples, profile, forces, **kwargs):
             for row in points]
 
 
-def _valid_force(row):
-    valid = row.get('valid_pair')
-    return valid is True or str(valid).lower() in ('true', '1')
-
-
 def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
     """Fit only currently acquired outbound points; return points only validate it."""
     unique = {int(row['point_index']): row for row in rows}
@@ -56,10 +51,7 @@ def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
             try:
                 target = float(force['target_stroke_mm'])
                 if math.isfinite(target):
-                    valid = _valid_force(force)
-                    if valid:
-                        valid = all(math.isfinite(float(force[key])) for key in ('position_mm', 'force_N'))
-                    force_rows.append(dict(force, valid_pair=valid))
+                    force_rows.append(dict(force, valid_pair=located_force(force)))
             except (KeyError, ValueError, TypeError):
                 pass
         try:
@@ -74,7 +66,7 @@ def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
     palette = speed_palette(speed_mm_s)
     for direction, label, dash in [('outbound', '去程实测力', None), ('return', '回程实测力', (6, 3))]:
         force_series.append(dict(name=label, color=palette.contrast, dash=dash, points=[
-            (float(row['position_mm']), float(row['force_N'])) for row in force_rows if row['direction'] == direction and _valid_force(row)]))
+            (float(row['position_mm']), float(row['force_N'])) for row in force_rows if row['direction'] == direction and located_force(row)]))
     pairs = [pair for pair in roundtrip_pairs(force_rows, position_tolerance_mm=position_tolerance_mm, cycle=1)
              if pair['status'] == '已配对']
     for key, label, dash in [('cogging_force_N', '齿槽力', None), ('friction_force_N', '摩擦力', (6, 3))]:

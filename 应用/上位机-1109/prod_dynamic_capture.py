@@ -3,7 +3,7 @@
 The serial owner calls the short trigger callback; disk I/O, Hall decoding and
 time alignment happen on the acquisition thread. No sample waits stop a leg.
 Host timestamps estimate position at the force read; this is not a hardware
-position latch. Endpoints and non-cruise readings are never kinetic friction.
+position latch. Fresh readings at verified positions can be paired independently of cruise status.
 """
 from collections import deque
 from dataclasses import asdict
@@ -15,9 +15,11 @@ import time
 from bench_force_sweep import bracket, validate_sweep_config
 from bench_hall_steps import HallStepCapture, POINT_FIELDS
 from bench_static_capture import StaticCapture, Stopped
+from bench_telemetry import PASSIVE_CURRENT_FIELDS, PassiveCurrentExceeded, passive_current_complete
 from bench_stepper import wait_stopped
 from bench_rs485 import force_before_zero
 from bench_travel import ManualMove, stable_scale
+from prod_analysis import located_force
 from prod_dynamic_route import measuring_legs, require_start
 
 MODE = 'continuous_position_trigger'
@@ -34,7 +36,8 @@ FORCE_FIELDS = ('point_index', 'cycle', 'direction', 'target_stroke_mm',
     'force_mono_s', 'force_request_host_s', 'force_receive_host_s',
     'trigger_to_force_ms', 'scale_velocity_mm_s', 'motor_speed_mm_s',
     'cruise', 'fresh_force', 'hall_error', 'scale_cruise_velocity_mm_s',
-    'speed_validation_method', 'force_unzeroed_N', 'force_zero_offset_N', 'capture_segment')
+    'speed_validation_method', 'force_unzeroed_N', 'force_zero_offset_N', 'capture_segment', 'position_verified',
+    'missing_current_seq', 'replacement_current_seq')
 DYNAMIC_POINT_FIELDS = POINT_FIELDS + ('acquisition_mode', 'step_mm', 'capture_segment')
 
 
@@ -135,6 +138,10 @@ class CrossingGrid:
         return result
 
 
+class MissingPassiveCurrent(ValueError):
+    pass
+
+
 class DynamicCombinedCapture(HallStepCapture):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -148,8 +155,24 @@ class DynamicCombinedCapture(HallStepCapture):
         self._trigger_error = None
         self._used_force_sequences = set()
         self._used_hall_keys = set()
+        self._last_current_seq = None
         self.retryable = False
         self.segments = []
+
+    @property
+    def current_retests(self):
+        # Resumed captures restore the same force rows from CSV.
+        retests = []
+        for row in self.force_rows:
+            original = row.get('missing_current_seq')
+            if original in (None, ''):
+                continue
+            replacement = row.get('replacement_current_seq')
+            recovered = replacement not in (None, '')
+            retests.append(dict(point_index=int(row['point_index']), original_seq=int(original),
+                                source_seq=int(replacement) if recovered else None,
+                                status='已补测' if recovered else '待补测'))
+        return retests
 
     def check(self):
         # No stationary-window wait and no inferred ruler correction in motion.
@@ -217,7 +240,7 @@ class DynamicCombinedCapture(HallStepCapture):
         scale = event['scale']
         row = dict.fromkeys(FORCE_FIELDS, '')
         row.update(point_index=index, cycle=cycle, direction=direction, target_stroke_mm=target,
-                   force_samples=0, valid_pair=False, stationary=False, cruise=False, fresh_force=False,
+                   force_samples=0, valid_pair=False, stationary=False, cruise=False, fresh_force=False, position_verified=False,
                    acquisition_mode=MODE, step_mm=STEP_MM, trigger_position_mm=scale.value,
                    trigger_scale_seq=scale.seq, trigger_mono_s=scale.t,
                    request_mono_s=event['request_mono_s'], start_mono_s=scale.t,
@@ -246,6 +269,7 @@ class DynamicCombinedCapture(HallStepCapture):
                 raise ValueError('即时力读取超时或时间顺序异常')
             if (p-target)*sign < -1e-6 or abs(p-target) >= STEP_MM:
                 raise ValueError('读力位置已越过下一测点；保留原始值，本点不参与计算')
+            row['position_verified'] = True
             if velocity*sign <= 0:
                 raise ValueError('力采样时磁栅未沿本程方向运动')
             motors = self._feedback_near('stepper', force.t)
@@ -266,15 +290,40 @@ class DynamicCombinedCapture(HallStepCapture):
             row['error_reason'] = str(exc)
         return row
 
+    def _complete_current(self, hall):
+        currents = (getattr(hall, key, None) for key in PASSIVE_CURRENT_FIELDS)
+        return passive_current_complete(currents, self.config.get('passive_current_limit_counts', 30.))
+
     def _hall_row(self, event, timestamp, scales):
         index, cycle, direction, target = event['target']
         if not self.calculated:
             raise ValueError('缺少本次运动的霍尔帧')
-        hall, derived = min(self.calculated, key=lambda pair: abs(pair[0].t-timestamp))
+        limit = min(self.config['pair_gap_s'], STEP_MM / self.config['actual_speed_mm_s'] / 2)
+        original = event.get('missing_current_frame')
+        if original is None:
+            original = min(self.calculated, key=lambda pair: abs(pair[0].t - timestamp))
+        hall, derived = original
         if (hall.t, hall.seq) in self._used_hall_keys:
             raise ValueError('最近霍尔帧已用于另一测点，不重复填充')
-        if abs(hall.t-timestamp) > min(self.config['pair_gap_s'], STEP_MM/self.config['actual_speed_mm_s']/2):
+        if abs(hall.t - timestamp) > limit:
             raise ValueError('霍尔帧与即时力读数间隔过大')
+        if not self._complete_current(hall):
+            event['missing_current_frame'] = original
+            candidates = (pair for pair in self.calculated
+                          if pair[0].t > hall.t and abs(pair[0].t - timestamp) <= limit
+                          and (pair[0].t, pair[0].seq) not in self._used_hall_keys
+                          and self._complete_current(pair[0]))
+            force_position = self._position(scales, timestamp)[0]
+            for candidate, data in sorted(candidates, key=lambda pair: abs(pair[0].t - timestamp)):
+                try:
+                    position = self._position(scales, candidate.t)[0]
+                except ValueError:
+                    continue
+                if abs(position - force_position) <= STEP_MM / 2 + 1e-9:
+                    hall, derived = candidate, data
+                    break
+            else:
+                raise MissingPassiveCurrent('缺少同一位置时间窗内的完整断电电流帧')
         p, absolute, _ = self._position(scales, hall.t)
         native = derived['source_hall_position_mm']
         row = dict.fromkeys(DYNAMIC_POINT_FIELDS, '')
@@ -303,6 +352,13 @@ class DynamicCombinedCapture(HallStepCapture):
         return row, frame
 
     def _process_events(self, final=False):
+        # Check every newly received frame, including those between force triggers.
+        for hall, _ in reversed(self.calculated):
+            if self._last_current_seq is not None and hall.seq <= self._last_current_seq:
+                break
+            self._complete_current(hall)
+        if self.calculated:
+            self._last_current_seq = self.calculated[-1][0].seq
         while True:
             with self._trigger_lock:
                 event = self._events[0] if self._events else None
@@ -330,14 +386,26 @@ class DynamicCombinedCapture(HallStepCapture):
             expired = time.monotonic()-timestamp > max(self.config['pair_gap_s'], half_window)+.1
             if not (ready or expired or final):
                 return
-            row = self._force_row(event, force, scales)
+            row = event.get('measured_force')
+            if row is None:
+                row = self._force_row(event, force, scales)
             point = frame = None
             try:
                 if force is None or not row['fresh_force']:
                     raise ValueError('该测点未取得独立即时力值，不补填霍尔测点')
                 point, frame = self._hall_row(event, timestamp, scales)
+            except PassiveCurrentExceeded:
+                raise
+            except MissingPassiveCurrent as exc:
+                if not (expired or final):
+                    event['measured_force'] = row
+                    return
+                row['hall_error'] = str(exc)
             except (ValueError, TypeError, KeyError) as exc:
                 row['hall_error'] = str(exc)
+            if 'missing_current_frame' in event:
+                row['missing_current_seq'] = event['missing_current_frame'][0].seq
+                row['replacement_current_seq'] = frame['seq'] if frame else ''
             StaticCapture._row(self, 'force_points', row, FORCE_FIELDS)
             self.force_rows.append(row)
             if point is not None:
@@ -433,7 +501,7 @@ class DynamicCombinedCapture(HallStepCapture):
                 minimum_samples=3, minimum_span_s=speed_window/2,
                 relative_tolerance=c['speed_tolerance'],
                 motor_register_119='diagnostic only; running state and alarms still checked'),
-            endpoint='stationary endpoints excluded; start/stop and unverified-speed force retained as invalid')
+            endpoint='force paired at verified ruler positions; cruise qualification recorded separately')
         (self.folder/'config.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf8')
         self.last_seq = {role:s.seq for role,s in self.service.snapshot()[0].items()}
         try:
@@ -491,7 +559,8 @@ class DynamicCombinedCapture(HallStepCapture):
             for name, value in (('commands', self.service.command_log), ('segments', self.segments),
                     ('result', dict(state=self.state, error=self.error, acquisition_mode=MODE,
                         planned_points=len(targets), points=len(self.rows), force_points=len(self.force_rows),
-                        invalid_force_points=sum(not r['valid_pair'] for r in self.force_rows),
+                        invalid_force_points=sum(not located_force(r) for r in self.force_rows),
+                        current_retests=self.current_retests,
                         arrival_correction_history=c.get('arrival_correction_history', []),
                         processed_points=len(self.force_rows), skipped_count=0, skipped_points=[]))):
                 (self.folder/(name+'.json')).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')

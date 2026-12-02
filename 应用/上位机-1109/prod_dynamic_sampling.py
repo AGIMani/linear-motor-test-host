@@ -146,13 +146,18 @@ def measure_capacity(service, check, count=32):
 
 def coverage(force_rows, expected, force_result, hall_result):
     planned = 2*expected
-    by_leg = {direction:sum(str(row.get('valid_pair', '')).lower() in ('true', '1')
+    from prod_analysis import located_force
+    by_leg = {direction:sum(located_force(row)
                                for row in force_rows if row.get('direction') == direction)
               for direction in ('outbound', 'return')}
     pairs = int(force_result.get('counts', {}).get('paired', 0))
     # Normal non-overlapping end boundaries are intentionally not extrapolated.
     pair_denominator = max(1, expected-int(force_result.get('boundary_excluded_points', 0)))
-    hall_count = len(hall_result.get('series', {}).get('position_mm', []))
+    # The LUT's dense raw frame stream can contain many readings per force trigger.
+    hall_count = hall_result.get('hall_recorded_points')
+    if hall_count is None:
+        saved_count = (hall_result.get('sampling_coverage') or {}).get('hall_recorded')
+        hall_count = saved_count if saved_count is not None else len(hall_result.get('series', {}).get('position_mm', []))
     okay = (expected > 0 and all(v/expected >= MIN_COVERAGE for v in by_leg.values())
             and pairs/pair_denominator >= MIN_COVERAGE
             and hall_count/max(1, planned) >= MIN_COVERAGE and hall_result.get('hall_fitted') is True)

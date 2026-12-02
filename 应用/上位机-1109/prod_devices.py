@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import struct
 import threading
@@ -291,6 +291,10 @@ class CanLink(PositionCalibrationLink):
         self.motor_id = int(cfg["can"].get("motor_id", 0))
         self.samples: deque[TelemetrySample] = deque(maxlen=30000)
         self.halls = deque(maxlen=30000)
+        # Keep incomplete-current TLM3 only in the experiment-1 Hall stream.
+        self._passive_halls = deque(maxlen=self.halls.maxlen)
+        self._passive_seq = 0
+        self._partial_passive_sample = None
         self.lock = threading.Lock()
         self.latest: TelemetrySample | None = None
         self.rx_count = 0
@@ -559,6 +563,9 @@ class CanLink(PositionCalibrationLink):
             bus = hcanbus_fd.open_can(selected, hcanbus_fd.CanFdParams())
             client = MotorCtrlClient(bus, node)
             self.samples.clear(); self.halls.clear(); self.latest = None
+            self._passive_halls.clear()
+            self._passive_seq = 0
+            self._partial_passive_sample = None
             self.rx_count = self.bad_frames = 0
             stop = threading.Event()
             self.stop_event = stop
@@ -657,7 +664,7 @@ class CanLink(PositionCalibrationLink):
                     continue
                 if arbitration!=TELEMETRY_BASE+node:continue
                 payload=bytes(payload)
-                try:packet=decode_telemetry(payload)
+                try:packet=decode_telemetry(payload, allow_missing_passive_current=True)
                 except Exception:
                     with self.lock:self.bad_frames+=1
                     continue
@@ -672,6 +679,15 @@ class CanLink(PositionCalibrationLink):
                     continue
                 with self.lock:
                     if stop.is_set():return
+                    self._passive_seq += 1
+                    if hall is not None:
+                        passive = hall if hall.seq == self._passive_seq else replace(hall, seq=self._passive_seq)
+                        self._passive_halls.append(passive)
+                    if packet['telemetry_format'] == 'TLM3' and not packet['current_valid']:
+                        self._partial_passive_sample = sample
+                        self.bad_frames += 1
+                        continue
+                    self._partial_passive_sample = None
                     self.samples.append(sample)
                     if hall is not None:self.halls.append(hall)
                     self.latest=sample;self.rx_count+=1
@@ -708,7 +724,10 @@ class CanLink(PositionCalibrationLink):
             self.state='断开失败';self.error='；'.join(errors)
             raise DeviceError(self.error)
         self.thread=self.bus=self.client=None
-        self.latest=None
+        with self.lock:
+            self.latest=None
+            self._partial_passive_sample = None
+            self._passive_halls.clear()
         self.state='未连接';self.error=''
 
     def disable_and_verify(self, timeout=3., limit_A=.05):
@@ -981,18 +1000,29 @@ class CanLink(PositionCalibrationLink):
         with self.lock:
             return list(self.halls)
 
+    def passive_hall_history(self):
+        with self.lock:
+            return list(self._passive_halls)
+
     def check_passive_hall(self, limit_counts=30.0):
-        import math
-        self.check()
-        sample = self.latest_sample()
-        packet = sample.packet
-        if packet.get('telemetry_format') != 'TLM3':
-            raise DeviceError('霍尔测量需要 TLM3 64 字节遥测（含独立霍尔角和零位）')
-        for key in ('iq_meas', 'iq_ref', 'ia_counts', 'ib_counts'):
-            value = packet.get(key)
-            if value is None or not math.isfinite(value) or abs(value) > limit_counts:
-                raise DeviceError(f'断电测量电流检查未通过：{key}={value} counts，门限 {limit_counts:g}')
-        return sample
+        from bench_telemetry import PASSIVE_CURRENT_FIELDS, PassiveCurrentExceeded, passive_current_complete
+        deadline = time.monotonic() + .12
+        while True:
+            with self.lock:
+                sample = self._partial_passive_sample or self.latest
+            self._check_telemetry_age(sample, 1.)
+            if sample.packet.get('telemetry_format') != 'TLM3':
+                raise DeviceError('霍尔测量需要 TLM3 64 字节遥测（含独立霍尔角和零位）')
+            values = (sample.packet.get(key) for key in PASSIVE_CURRENT_FIELDS)
+            try:
+                if passive_current_complete(values, limit_counts):
+                    return sample
+            except PassiveCurrentExceeded as exc:
+                raise DeviceError(str(exc)) from exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DeviceError('断电测量电流缺测，等待新遥测帧后仍未收齐四路电流')
+            time.sleep(min(.005, remaining))
 
     def latest_sample(self) -> TelemetrySample | None:
         with self.lock:
@@ -1003,9 +1033,12 @@ class CanLink(PositionCalibrationLink):
         return float("inf") if sample is None else time.monotonic() - sample.t
 
     def check(self, *, max_age_s=1.0) -> None:
+        self._check_telemetry_age(self.latest_sample(), max_age_s)
+
+    def _check_telemetry_age(self, sample, max_age_s):
         if not self.running:
             raise DeviceError("CAN 未连接")
-        if self.age() >= max_age_s:
+        if sample is None or time.monotonic() - sample.t >= max_age_s:
             raise DeviceError(f"CAN 遥测已过期（超过 {max_age_s:g} s 没有新帧），请检查总线与被测电机供电")
 
     def send(self, name: str, *args):

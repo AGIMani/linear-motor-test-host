@@ -10,6 +10,7 @@ import zlib
 import numpy as np
 
 from prod_calibration import stats
+from bench_telemetry import passive_current_complete
 
 STEP = 0.1
 MAX_POINTS = 801
@@ -67,21 +68,23 @@ def _pair_segment(folder, cfg, direction, start, end, current_limit):
         t = float(row['t'])
         if not start <= t <= end:
             continue
-        i = bisect.bisect_right(times, t)
-        if not 0 < i < len(scales):
-            continue
-        a, b = scales[i-1:i+1]
-        if b[2] != a[2]+1 or b[0]-a[0] > cfg['pair_gap_s']:
-            continue
         frame = bytes.fromhex(row['raw_hex'])
         if len(frame) != 64 or frame[60:] != b'TLM3' or frame[20:22] != b'L1':
             raise ValueError('缺少板端原始霍尔位置标识，请使用配套查表固件重新采集')
         raw, = struct.unpack_from('<f', frame, 16)
         zero, = struct.unpack_from('<f', frame, 52)
         currents = (*struct.unpack_from('<2f', frame, 8), *struct.unpack_from('<2i', frame, 24))
-        if (zero != cfg['position_zero_rad'] or not math.isfinite(raw) or
-                not all(math.isfinite(v) and abs(v) <= current_limit for v in currents)):
-            raise ValueError('原始霍尔帧的零角或断电采集电流校验失败')
+        if zero != cfg['position_zero_rad'] or not math.isfinite(raw):
+            raise ValueError('原始霍尔帧的零角或原始位置校验失败')
+        if not passive_current_complete(currents, current_limit):
+            # Keep the raw frame on disk. Each usable frame supplies its own time and ruler position.
+            continue
+        i = bisect.bisect_right(times, t)
+        if not 0 < i < len(scales):
+            continue
+        a, b = scales[i-1:i+1]
+        if b[2] != a[2]+1 or b[0]-a[0] > cfg['pair_gap_s']:
+            continue
         truth = a[1] + (b[1]-a[1]) * ((t-a[0])/(b[0]-a[0]))
         yield (direction, raw, truth, t, int(row['seq']))
 

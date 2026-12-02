@@ -43,6 +43,28 @@ def _force(row: dict) -> float:
     return float(row["force_N"])
 
 
+def located_force(row):
+    """A fresh reading at its measured ruler position, independently of cruise speed."""
+    fresh = row.get('fresh_force')
+    if fresh in ('', None):  # Older captures only recorded the combined validity flag.
+        fresh = row.get('valid_pair')
+    verified = row.get('position_verified')
+    if verified in ('', None):
+        # Older files recorded a timing or position rejection in the reason column.
+        reason = str(row.get('error_reason') or '')
+        if '下一测点' in reason or '即时力读取超时' in reason:
+            return False
+    elif str(verified).strip().lower() not in ('true', '1'):
+        return False
+    try:
+        samples = int(row.get('force_samples', 1))
+        return (str(fresh).strip().lower() in ('true', '1')
+                and math.isfinite(_pos(row)) and math.isfinite(_force(row))
+                and (samples == 1 if row.get('acquisition_mode') == 'continuous_position_trigger' else samples > 0))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _dynamic_roundtrip_pairs(data, chosen):
     """Evaluate measured curves on one grid, without bridging missing triggers.
 
@@ -63,12 +85,9 @@ def _dynamic_roundtrip_pairs(data, chosen):
 
     def valid(row):
         try:
-            flag = row.get('valid_pair')
-            return ((flag is True or str(flag).strip().lower() in ('true', '1'))
-                    and math.isfinite(_pos(row)) and math.isfinite(_force(row))
+            return (located_force(row)
                     and float(row.get('step_mm', .3)) > 0
-                    and math.isfinite(float(row.get('step_mm', .3)))
-                    and int(row.get('force_samples', 1)) == 1)
+                    and math.isfinite(float(row.get('step_mm', .3))))
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
 

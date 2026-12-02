@@ -11,7 +11,25 @@ import struct
 NO_HALL = "当前为 24B 遥测，不含原始霍尔 ADC；霍尔修正采集需要板端发送 TLM3 64B（Sin/Cos 在字节 44～47），不能由位置反算 ADC"
 
 
-def decode_telemetry(data):
+PASSIVE_CURRENT_FIELDS = ('iq_meas', 'iq_ref', 'ia_counts', 'ib_counts')
+
+
+class PassiveCurrentExceeded(ValueError):
+    pass
+
+
+def passive_current_complete(values, limit_counts):
+    """Missing readings can be retried. Any measured overcurrent fails immediately."""
+    complete = True
+    for name, value in zip(PASSIVE_CURRENT_FIELDS, values, strict=True):
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            complete = False
+        elif abs(value) > limit_counts:
+            raise PassiveCurrentExceeded(f'断电测量电流检查未通过：{name}={value} counts，门限 {limit_counts:g}')
+    return complete
+
+
+def decode_telemetry(data, *, allow_missing_passive_current=False):
     data = bytes(data)
     size = len(data)
     if size not in (24, 32, 64):
@@ -24,7 +42,9 @@ def decode_telemetry(data):
     # This project always sends an electric angle, including exactly zero.
     # Only the imported legacy32 firmware overloaded slot 0 with homing state.
     is_state = fmt == "legacy32" and data[:3] == bytes(3) and data[3] in (0, 1, 2, 3, 4)
-    if not all(math.isfinite(v) for v in (theta, position, iq, iq_ref, position_ref)):
+    current_complete = math.isfinite(iq) and math.isfinite(iq_ref)
+    if (not all(math.isfinite(v) for v in (theta, position, position_ref)) or
+            (not current_complete and not (allow_missing_passive_current and fmt == 'TLM3'))):
         raise ValueError("遥测包含非有限的位置、电流或电角度，拒绝采集")
     result = dict(telemetry_format=fmt, payload_len=size, elec_angle=theta,
                   theta_valid=not is_state, pos_act=position, iq_meas=iq,
@@ -33,7 +53,7 @@ def decode_telemetry(data):
                   ia_counts=None, ib_counts=None, ia_amps=None, ib_amps=None, current_a_per_count=None,
                   vq_out=None, va_out=None, vb_out=None,
                   id_meas=None, hall_angle_rad=None, hall_zero_angle_rad=None,
-                  hall_valid=size != 24, current_valid=size != 24,
+                  hall_valid=size != 24, current_valid=size != 24 and current_complete,
                   raw_hex=data.hex(" "))
     if fmt == "TLM3" and data[20:22] == b"L1":
         result.update(hall_raw_position_mm=position_ref, pos_ref=0., grav_iq=0.)

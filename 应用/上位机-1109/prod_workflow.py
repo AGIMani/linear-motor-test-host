@@ -244,7 +244,7 @@ def _force_result_from_pairs(pairs, expected, dynamic, alignment=None):
                 cogging_peak_to_peak_N=max(cog)-min(cog),
                 friction_mean_abs_N=sum(abs(v) for v in friction)/len(friction),
                 notes=notes,
-                method=('连续往返，磁栅每 0.3 mm 触发一次新鲜力值，无停稳等待或平均；按两程实际位置插值到共同测点，仅在相邻有效样本之间计算，不外推或跨漏点；齿槽力=(去程+回程)/2，动摩擦力=(去程-回程)/2；保留有符号原始力' if dynamic else
+                method=('连续往返，磁栅每 0.3 mm 触发一次独立读力。核实磁栅位置的新读数参与配对，匀速状态另行记录；按两程实际位置插值到共同测点，仅在相邻有效样本之间计算，不外推或跨漏点；齿槽力=(去程+回程)/2，动摩擦力=(去程-回程)/2；保留有符号原始力' if dynamic else
                         '每点停稳测量；相同实测位置配对；齿槽力=(去程+回程)/2，摩擦力=(去程-回程)/2；保留有符号原始力'),
                 summary=f"有效配对 {summary['paired']}/{summary['total']} 点；齿槽力峰峰值 {max(cog)-min(cog):.4f} N；"
                         f"平均摩擦力幅值 {sum(abs(v) for v in friction)/len(friction):.4f} N"+
@@ -267,15 +267,17 @@ def unaligned_hall_result(result, folder=None):
     if not previous.get('alignment'):
         return result
     expected = previous.get('counts', {}).get('total')
+    rows = None
     path = Path(folder)/'原始数据/force_points.csv' if folder is not None else None
     if path is not None and path.is_file():
         from prod_dynamic_sampling import read_analysis_force_rows
-        force = force_result(read_analysis_force_rows(path), expected, align=False)
+        rows = read_analysis_force_rows(path)
+        force = force_result(rows, expected, align=False)
     elif isinstance(previous.get('raw_pairs'), list) and previous['raw_pairs']:
         force = _force_result_from_pairs(previous['raw_pairs'], expected, True)
     else:
         raise ValueError('该记录没有可恢复的原始力数据，无法显示未对齐计算结果')
-    return _with_hall_force(result, previous, force, expected)
+    return _with_hall_force(result, previous, force, expected, rows)
 
 
 def spatial_hall_result(result, folder, *, recalculate=False):
@@ -299,8 +301,7 @@ def spatial_hall_result(result, folder, *, recalculate=False):
         digest.update((path.parent/'config.json').read_bytes())
     fingerprint = digest.hexdigest()
     cached = previous.get('alignment') or {}
-    retry_alignment = cached.get('status') == 'unreliable' and cached.get('revision') != ALIGNMENT_REVISION
-    if (not recalculate and not retry_alignment and cached.get('algorithm') == ALGORITHM
+    if (not recalculate and cached.get('revision') == ALIGNMENT_REVISION and cached.get('algorithm') == ALGORITHM
             and cached.get('input_sha256') == fingerprint):
         return result
     from prod_dynamic_sampling import read_analysis_force_rows
@@ -310,10 +311,23 @@ def spatial_hall_result(result, folder, *, recalculate=False):
         return result
     force = force_result(rows, expected)
     force['alignment']['input_sha256'] = fingerprint
-    return _with_hall_force(copy.deepcopy(result), previous, force, expected)
+    return _with_hall_force(copy.deepcopy(result), previous, force, expected, rows)
 
 
-def _with_hall_force(result, previous, force, expected):
+_COVERAGE_WARNING = '采样数据不足：有效力值、去回配对及霍尔覆盖均须达到 90%；请降低速度后重测本项'
+
+
+def _show_sampling_coverage(result):
+    warning = _COVERAGE_WARNING
+    result['summary'] = result['summary'].removeprefix(warning+'\n')
+    result['notes'] = [note for note in result['notes'] if note != warning]
+    if not result['sampling_coverage']['sufficient']:
+        result['quality_valid'] = False
+        result['notes'].append(warning)
+        result['summary'] = warning+'\n'+result['summary']
+
+
+def _with_hall_force(result, previous, force, expected, rows):
     result['force'] = force
     summary = result.get('summary', '')
     old_summary = previous.get('summary', '')
@@ -324,7 +338,11 @@ def _with_hall_force(result, previous, force, expected):
     result['quality_valid'] = bool(result.get('hall_quality_valid', result.get('quality_valid', False))
                                   and force['quality_valid'])
     coverage = result.get('sampling_coverage')
-    if coverage and expected and all(key in coverage for key in
+    if coverage and expected and rows is not None:
+        from prod_dynamic_sampling import coverage as measure_coverage
+        result['sampling_coverage'] = measure_coverage(rows, expected, force, result)
+        _show_sampling_coverage(result)
+    elif coverage and expected and all(key in coverage for key in
             ('force_valid_per_leg', 'hall_recorded', 'hall_planned')):
         coverage['valid_pairs'] = force['counts']['paired']
         coverage['pair_denominator'] = max(1, expected-force['boundary_excluded_points'])
@@ -333,7 +351,7 @@ def _with_hall_force(result, previous, force, expected):
             and coverage['valid_pairs']/coverage['pair_denominator'] >= minimum
             and coverage['hall_recorded']/max(1, coverage['hall_planned']) >= minimum
             and result.get('hall_fitted') is True)
-        result['quality_valid'] &= coverage['sufficient']
+        _show_sampling_coverage(result)
     return result
 
 
@@ -399,9 +417,12 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
             force['alignment']['input_sha256'] = sha256(raw_points.read_bytes()).hexdigest()
         except OSError:
             pass  # The display cache is optional for a completed measurement.
+    receipt_path = Path(folder)/'result.json'
+    retests = json.loads(receipt_path.read_text(encoding='utf-8-sig')).get('current_retests', []) if receipt_path.is_file() else []
     if not fit_hall:
         from prod_dynamic_sampling import coverage
-        return dict(force=force, sampling_coverage=coverage(force_rows, expected, force, {}))
+        return dict(force=force, sampling_coverage=coverage(force_rows, expected, force, {}),
+                    passive_current_retests=retests)
     try:
         result=finish_result('hall',analyze_capture(folder,'hall',settings))
         result['hall_fitted']=True
@@ -412,6 +433,10 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
         if skipped:
             result['summary'] += f'\n已跳过 {len(skipped)} 个测点；缺失点不参与拟合'
     result.update(skipped_count=len(skipped), skipped_points=skipped)
+    if retests:
+        result['passive_current_retests'] = retests
+        recovered = sum(item['status'] == '已补测' for item in retests)
+        result['notes'].append(f'断电电流缺测 {len(retests)} 点，在原位置时间窗内已补测 {recovered} 点。')
     result['force']=force
     result['quality_valid']=result['hall_quality_valid'] and force['quality_valid']
     result['notes']+=['力测量：'+note for note in force.get('notes',[])]
@@ -425,11 +450,7 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
         result['measurement_route'] = route_label(settings)
         result['summary'] = result['measurement_route']+'\n'+result['summary']
         result['sampling_coverage'] = coverage(force_rows, expected, force, result)
-        if not result['sampling_coverage']['sufficient']:
-            result['quality_valid'] = False
-            message = '采样数据不足：有效力值、去回配对及霍尔覆盖均须达到 90%；请降低速度后重测本项'
-            result['notes'].append(message)
-            result['summary'] = message+'\n'+result['summary']
+        _show_sampling_coverage(result)
     result['measurement_mode']=('连续一去一回；磁栅每 0.3 mm 即时读取单个力值，同步记录霍尔原始帧；端点静止样本不计入动摩擦；供电接通、驱动输出关闭并校验电流' if dynamic else
                                 '同一往返、同一停稳窗口采集力和霍尔；供电接通、驱动输出关闭并校验电流')
     return result
@@ -549,7 +570,8 @@ class RealMeasurements:
         # The production fit consumes raw Sin/Cos.  Do not reject it merely
         # because the board-reported angle includes its existing nonlinear
         # calibration (the small-motor board exceeds the legacy 0.03 rad gate).
-        SourceHallPosition(profile, verify_board_angle=False).update(self.can.hall_history()[-1])
+        hall_history = getattr(self.can, 'passive_hall_history', self.can.hall_history)
+        SourceHallPosition(profile, verify_board_angle=False).update(hall_history()[-1])
         cfg=self._config(recipe)
         if uses_position_table(job):
             proof = getattr(self.bench, 'position_datum', None)
@@ -574,9 +596,10 @@ class RealMeasurements:
                    step_settle_s=0.,step_sample_s=0.,settle_s=0.,sample_s=0.,
                     step_stability_mm=.02,arrival_mm=float(settings['hall_arrival_mm']),
                     scale_block_recovery=False,skip_no_progress_point=False,
-                    board_hall_zero_angle_rad=getattr(self.can.hall_history()[-1], 'hall_zero_angle_rad', None))
+                    board_hall_zero_angle_rad=getattr(hall_history()[-1], 'hall_zero_angle_rad', None))
         # Include the current coordinate frame in preflight, before returning to zero.
-        cfg.update(scale_reference_mm=self.bench.reference_mm,coordinate_sign=self.bench.axis_sign)
+        cfg.update(scale_reference_mm=self.bench.reference_mm,coordinate_sign=self.bench.axis_sign,
+                   passive_current_limit_counts=limit)
         from prod_motion_origin import motion_origin
         cfg['motion_origin']=motion_origin(self.bench.service,self.bench.mechanics())
         if cfg['motion_origin'] is None:
@@ -626,7 +649,7 @@ class RealMeasurements:
             job.emit('point',dict(task=job.task,row=preview_point(row,run.preview_samples,
                 asdict(profile),run.force_rows[-1],current_limit=limit,require_raw_frames=True)))
         run=DynamicCombinedCapture(self.bench.service,mechanics,cfg,job.folder/'原始数据',
-                            self.can.hall_history,check,self.can.disable_dut,job.log,point,resume=resume)
+                            hall_history,check,self.can.disable_dut,job.log,point,resume=resume)
         run.cancel=job.cancel;job.active_run=run
         # A rejected preflight must not overwrite the previous segment's proof.
         # Mark an actual capture attempt before any resumed files can be changed.

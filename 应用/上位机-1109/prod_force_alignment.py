@@ -10,11 +10,11 @@ import copy
 import math
 import numpy as np
 
-from prod_analysis import (roundtrip_pairs, STATUS_PAIRED, STATUS_INVALID,
+from prod_analysis import (located_force, roundtrip_pairs, STATUS_PAIRED, STATUS_INVALID,
                            STATUS_OUTSIDE_COMMON, STATUS_WAIT_RETURN, STATUS_NO_OUTBOUND)
 
 ALGORITHM = 'symmetric_position_alignment_v1'
-ALIGNMENT_REVISION = 2
+ALIGNMENT_REVISION = 3
 MODE = 'continuous_position_trigger'
 MIN_POINTS = 12
 MIN_CORRELATION = .75
@@ -26,9 +26,8 @@ CRITERIA = dict(min_correlation=MIN_CORRELATION, min_grid_points=36, min_coverag
 
 def _valid(row):
     try:
-        return (str(row.get('valid_pair', '')).strip().lower() in ('true', '1')
-                and int(row.get('force_samples', 1)) == 1
-                and all(math.isfinite(float(row[k])) for k in ('position_mm', 'force_N', 'target_stroke_mm'))
+        return (located_force(row) and int(row.get('force_samples', 1)) == 1
+                and math.isfinite(float(row['target_stroke_mm']))
                 and math.isfinite(float(row.get('step_mm', .3)))
                 and float(row.get('step_mm', .3)) > 0)
     except (ValueError, TypeError, KeyError, OverflowError):
