@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import time
-import webbrowser
 from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
@@ -172,11 +171,7 @@ class ManualForceAlignmentPanel:
         if not target or target != self._displayed_time_report:
             self._sync_manual_force_controls()
             return
-        try:
-            if not webbrowser.open(target[0].as_uri()+'#time-compensation'):
-                self.notify('无法打开力对齐与霍尔报告，请检查默认浏览器。')
-        except OSError as exc:
-            self.notify(str(exc))
+        self.open_report(anchor='time-compensation')
 
     def _clear_manual_force_alignment(self):
         self._manual_force_result = None

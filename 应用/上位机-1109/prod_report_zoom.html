@@ -8,7 +8,7 @@
   #report-chart-zoom header, #report-chart-zoom .zoom-tools {display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:8px 14px}
   #report-chart-zoom header {justify-content:space-between; border-bottom:1px solid #d8e1e8}
   #report-chart-zoom button {font:inherit; cursor:pointer; padding:4px 10px; color:#24344b; background:white; border:1px solid #b6c6d3; border-radius:4px}
-  #report-chart-zoom button[aria-pressed="true"] {color:white; background:#126bb0; border-color:#126bb0}
+  #report-chart-zoom button[aria-pressed="true"], #report-chart-zoom button[aria-expanded="true"] {color:white; background:#126bb0; border-color:#126bb0}
   #report-chart-zoom button:disabled {opacity:.45; cursor:default}
   #report-chart-zoom output {min-width:4em; text-align:center; font-variant-numeric:tabular-nums}
   #report-chart-zoom .zoom-hint {color:#536579; font-size:.9em}
@@ -26,11 +26,21 @@
   #report-chart-zoom .zoom-reading select {max-width:100%; font:inherit}
   #report-chart-zoom .zoom-read-position {margin:0 0 7px; font-variant-numeric:tabular-nums}
   #report-chart-zoom .zoom-reading .trace-key {display:inline-block; width:15px; border-width:0; border-top-width:2px; margin-right:4px; vertical-align:middle}
-  #report-chart-zoom .zoom-panel select {max-width:36ch; font:inherit}
+  #report-chart-zoom .zoom-curve-filter {min-width:0; margin:0 0 10px; padding:6px 8px; border:1px solid #c6d3dd; border-radius:4px}
+  #report-chart-zoom .zoom-curve-filter legend {font-weight:600}
+  #report-chart-zoom .zoom-curve-filter button {margin:0 5px 5px 0}
+  #report-chart-zoom .zoom-curve-options {max-height:min(30vh,19em); overflow:auto}
+  #report-chart-zoom .zoom-curve-options label {display:flex; align-items:center; gap:5px; padding:3px 2px; cursor:pointer; overflow-wrap:anywhere}
+  #report-chart-zoom .zoom-curve-options input {flex:none; accent-color:#126bb0}
+  #report-chart-zoom .zoom-curve-options .trace-key {flex:none; margin:0}
+  #report-chart-zoom .zoom-panel select, #report-chart-zoom .zoom-curves select {max-width:min(36ch,68vw); font:inherit}
+  #report-chart-zoom .zoom-curves select {inline-size:clamp(14ch,18vw,32ch)}
+  #report-chart-zoom .zoom-reading[data-single] .zoom-reference-field,
+  #report-chart-zoom .zoom-reading[data-single] tr > :last-child {display:none}
   #report-chart-zoom .zoom-tools [hidden], #report-chart-zoom .zoom-reading[hidden] {display:none}
   @media (max-width:680px) {
     #report-chart-zoom .zoom-content {flex-direction:column}
-    #report-chart-zoom .zoom-reading {width:auto; max-height:28%; border-left:0; border-top:1px solid #d8e1e8}
+    #report-chart-zoom .zoom-reading {width:auto; flex:0 0 28%; min-height:0; border-left:0; border-top:1px solid #d8e1e8}
   }
   @media print {#report-chart-zoom[open], .report-zoom-preview {display:none} #report-chart-zoom::backdrop {background:transparent}}
 </style>
@@ -44,6 +54,8 @@
     <button type="button" data-action="in" aria-label="放大">＋</button>
     <button type="button" data-action="reset">复位</button>
     <label class="zoom-panel" hidden>子图 <select aria-label="选择子图"></select></label>
+    <label class="zoom-curves" hidden>显示曲线 <select aria-label="显示曲线"></select></label>
+    <button type="button" data-action="curves" aria-expanded="false" aria-controls="report-curve-filter" hidden>多选曲线</button>
     <span class="zoom-hint"></span>
   </div>
   <div class="zoom-legend"></div>
@@ -55,10 +67,18 @@
     <rect class="zoom-selection" visibility="hidden" fill="#126bb0" fill-opacity=".14" stroke="#126bb0" stroke-width="1.5" vector-effect="non-scaling-stroke"></rect>
   </svg>
   <aside class="zoom-reading" hidden aria-label="同位置曲线读数">
+    <fieldset class="zoom-curve-filter" id="report-curve-filter" hidden>
+      <legend>勾选要显示的曲线</legend>
+      <button type="button" data-action="all-curves">全选</button>
+      <button type="button" data-action="clear-curves">清空选择</button>
+      <div class="zoom-curve-options"></div>
+    </fieldset>
+    <div class="zoom-values">
     <p class="zoom-read-position"></p>
-    <label>差值参考 <select class="zoom-reference" aria-label="差值参考曲线"></select></label>
+    <label class="zoom-reference-field">差值参考 <select class="zoom-reference" aria-label="差值参考曲线"></select></label>
     <table class="zoom-readouts"><thead><tr><th>曲线</th><th>读数</th><th>与参考差</th></tr></thead><tbody></tbody></table>
     <small>线段内按同一横坐标线性插值，缺口不取值。点击绘图区可固定或解除读数。</small>
+    </div>
   </aside>
   </div>
 </dialog>
@@ -104,19 +124,22 @@
         return {...t, points:(t.points || []).map(p => Array.isArray(p)
             ? {x:p[0],y:p[1],joined:p[2] !== false,label:p[3]} : p || {})};
     }
+    function plotBounds(traces, xlim, ylim) {
+        let left=Infinity, right=-Infinity, top=-Infinity, bottom=Infinity;
+        for (const t of traces) for (const v of t.points) {
+            if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+            left=Math.min(left,v.x); right=Math.max(right,v.x);
+            bottom=Math.min(bottom,v.y); top=Math.max(top,v.y);
+        }
+        return {xlim:span(xlim,left,right), ylim:span(ylim,bottom,top)};
+    }
     function plotPanels(data, speeds) {
         const panels=[];
         for (const p of data.panels || [data]) {
-            const traces=(p.traces || []).filter(t => !speeds.size || t.speed == null || speeds.has(+t.speed))
-                .map(traceData).filter(t => t.points.some(v => Number.isFinite(v.x) && Number.isFinite(v.y)));
+            const all=(p.traces || []).map(traceData).filter(t => t.points.some(v => Number.isFinite(v.x) && Number.isFinite(v.y)));
+            const traces=all.filter(t => !speeds.size || t.speed == null || speeds.has(+t.speed));
             if (!traces.length) continue;
-            let left=Infinity, right=-Infinity, top=-Infinity, bottom=Infinity;
-            for (const t of traces) for (const v of t.points) {
-                if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
-                left=Math.min(left,v.x); right=Math.max(right,v.x);
-                bottom=Math.min(bottom,v.y); top=Math.max(top,v.y);
-            }
-            panels.push({...p,traces,xlim:span(p.xlim,left,right),ylim:span(p.ylim,bottom,top)});
+            panels.push({...p,traces,...plotBounds(all,p.xlim,p.ylim)});
         }
         return panels;
     }
@@ -135,6 +158,13 @@
     function reading(value) {
         return Number(value.toPrecision(9)).toString();
     }
+    function traceKey(t) {
+        const key=document.createElement("span");
+        key.className="trace-key";
+        key.style.borderColor=t.color || "#24628b";
+        key.style.borderTopStyle=t.dashed ? "dashed" : "solid";
+        return key;
+    }
     class DataView {
         constructor() {
             this.layer=stage.querySelector(".zoom-data-layer");
@@ -142,11 +172,25 @@
             this.aside=dialog.querySelector(".zoom-reading");
             this.panelLabel=dialog.querySelector(".zoom-panel");
             this.combo=this.panelLabel.querySelector("select");
+            this.curveLabel=dialog.querySelector(".zoom-curves");
+            this.curves=this.curveLabel.querySelector("select");
+            this.curveFilter=dialog.querySelector(".zoom-curve-filter");
+            this.curveOptions=this.curveFilter.querySelector(".zoom-curve-options");
+            this.customOption=new Option("","custom");
+            this.customOption.disabled=this.customOption.hidden=true;
             this.reference=dialog.querySelector(".zoom-reference");
             this.rows=dialog.querySelector(".zoom-readouts tbody");
             this.positionLabel=dialog.querySelector(".zoom-read-position");
             this.combo.onchange=()=>this.choose(+this.combo.value);
-            this.reference.onchange=()=>this.drawProbe();
+            this.curves.onchange=()=>this.selectCurves(this.curves.value);
+            button("curves").onclick=()=>this.toggleCurveFilter(this.curveFilter.hidden);
+            button("all-curves").onclick=()=>this.selectCurves("all");
+            button("clear-curves").onclick=()=>this.selectCurves("none");
+            this.curveOptions.onchange=()=>this.showCurves();
+            this.reference.onchange=()=>{
+                this.comparisonIndex=Number(this.reference.value);
+                this.drawProbe();
+            };
         }
         open(data,source) {
             const selected=new Set((source.dataset.reportSpeeds || "").split(",").filter(Boolean).map(Number));
@@ -162,8 +206,63 @@
         }
         choose(index) {
             this.panel=this.panels[index];
+            this.comparisonIndex=0;
+            const counts=new Map(), seen=new Map();
+            for (const {label} of this.panel.traces) counts.set(label,(counts.get(label)||0)+1);
+            this.names=this.panel.traces.map(({label})=>{
+                if (counts.get(label)===1) return label;
+                const n=(seen.get(label)||0)+1;
+                seen.set(label,n);
+                return label+"（"+n+"）";
+            });
+            this.curves.replaceChildren(new Option("全部曲线","all"),...this.names.map((name,i)=>new Option(name,i)));
+            const options=this.names.map((name,i)=>{
+                const label=document.createElement("label"), input=document.createElement("input");
+                input.type="checkbox";
+                input.value=String(i);
+                input.checked=true;
+                label.append(input,traceKey(this.panel.traces[i]),document.createTextNode(name));
+                return label;
+            });
+            this.curveOptions.replaceChildren(...options);
+            this.curveLabel.hidden=button("curves").hidden=this.names.length<2;
+            if (this.curveLabel.hidden) this.toggleCurveFilter(false);
+            this.readSelection();
+            this.reset();
+        }
+        toggleCurveFilter(open) {
+            this.curveFilter.hidden=!open;
+            button("curves").setAttribute("aria-expanded",String(open));
+            if (open) this.aside.scrollTop=0;
+        }
+        selectCurves(value) {
+            for (const input of this.curveOptions.querySelectorAll("input")) {
+                input.checked=value==="all" || value===input.value;
+            }
+            this.showCurves();
+        }
+        showCurves() {
+            this.readSelection();
+            this.paintTraces();
+        }
+        readSelection() {
+            const indices=Array.from(this.curveOptions.querySelectorAll("input:checked"),input=>Number(input.value));
+            const all=indices.length===this.names.length;
+            const traces=indices.map(i=>this.panel.traces[i]);
+            const names=indices.map(i=>this.names[i]);
+            if (all || indices.length===1) {
+                this.customOption.remove();
+                this.curves.value=all?"all":String(indices[0]);
+            } else {
+                this.customOption.textContent=indices.length?"已选 "+indices.length+" / "+this.names.length+" 条":"未选曲线";
+                this.curves.append(this.customOption);
+                this.curves.value=this.customOption.value;
+            }
+            this.visibleTraces=traces;
+            this.aside.querySelector(".zoom-values").hidden=!traces.length;
+            this.aside.toggleAttribute("data-single",traces.length<2);
             this.samplePoints=[];
-            this.annotations=this.panel.traces.map(t=>{
+            this.annotations=traces.map(t=>{
                 const points=t.points.filter(p=>Number.isFinite(p.x) && Number.isFinite(p.y));
                 // Unconnected markers and vertical error bars share exact sampled abscissas.
                 const discrete=t.points.every((p,i)=>!i || !Number.isFinite(p.x) || !Number.isFinite(t.points[i-1].x)
@@ -171,23 +270,17 @@
                 if (discrete) for (const p of points) this.samplePoints.push(p);
                 return points.filter(p=>p.label);
             });
-            this.reference.replaceChildren(...this.panel.traces.map((t,i)=>new Option(t.label,i)));
+            this.reference.replaceChildren(...indices.map(i=>new Option(this.names[i],i)));
+            if (indices.includes(this.comparisonIndex)) this.reference.value=String(this.comparisonIndex);
             this.rows.replaceChildren();
-            this.readCells=this.panel.traces.map(t=>{
+            this.readCells=traces.map((t,i)=>{
                 const row=this.rows.insertRow();
                 row.dataset.series=t.label;
-                const key=document.createElement("span");
-                key.className="trace-key";
-                key.style.borderColor=t.color || "#24628b";
-                key.style.borderTopStyle=t.dashed ? "dashed" : "solid";
                 const annotation=document.createElement("small");
                 annotation.style.display="block";
-                row.insertCell().append(key,document.createTextNode(t.label),annotation);
+                row.insertCell().append(traceKey(t),document.createTextNode(names[i]),annotation);
                 return [row.insertCell(),row.insertCell(),annotation];
             });
-            this.pinned=false;
-            this.probeX=null;
-            this.reset();
         }
         close() {
             this.finishDrag();
@@ -196,7 +289,12 @@
             this.cursor.replaceChildren();
             this.aside.hidden=true;
             this.panelLabel.hidden=true;
-            this.panel=this.panels=null;
+            this.curveLabel.hidden=button("curves").hidden=true;
+            this.toggleCurveFilter(false);
+            this.curveOptions.replaceChildren();
+            this.curves.replaceChildren();
+            this.panel=this.panels=this.traceLayer=this.emptyMessage=null;
+            this.names=this.visibleTraces=[];
             this.samplePoints=this.annotations=this.readCells=[];
             this.rows.replaceChildren();
             delete stage.dataset.view;
@@ -240,13 +338,22 @@
             const graph=svgNode(ly,"g",{"clip-path":"url(#report-data-zoom-clip)"});
             if (this.panel.zero && ymin<=0 && ymax>=0)
                 svgNode(graph,"line",{x1:left,x2:a.right,y1:this.py(0),y2:this.py(0),stroke:"#c32b28","stroke-width":1.5});
-            for (const t of this.panel.traces) this.drawTrace(graph,t);
+            this.traceLayer=svgNode(graph,"g",{});
+            this.emptyMessage=svgNode(ly,"text",{x:(left+a.right)/2,y:(a.top+a.bottom)/2,"text-anchor":"middle",
+                fill:"#536579","font-size":15},"请勾选要查看的曲线");
             const sx=(this.panel.xlim[1]-this.panel.xlim[0])/(xmax-xmin);
             const sy=(this.panel.ylim[1]-this.panel.ylim[0])/(ymax-ymin);
             const pc=f=>Math.round(f*100)+"%";
             percent.value=pc(sx)===pc(sy)?pc(sx):"X "+pc(sx)+" · Y "+pc(sy);
             button("out").disabled=button("reset").disabled=sx<=1.000000001 && sy<=1.000000001;
             button("in").disabled=sx>=99999 && sy>=99999;
+            this.paintTraces();
+        }
+        paintTraces() {
+            if (!this.traceLayer) return;
+            this.traceLayer.replaceChildren();
+            for (const t of this.visibleTraces) this.drawTrace(this.traceLayer,t);
+            this.emptyMessage.setAttribute("visibility",this.visibleTraces.length?"hidden":"visible");
             this.drawProbe();
         }
         px(v) {return this.area.left+(v-this.x[0])/(this.x[1]-this.x[0])*(this.area.right-this.area.left);}
@@ -307,12 +414,13 @@
         }
         drawProbe() {
             this.cursor.replaceChildren();
+            if (!this.visibleTraces.length) return;
             const at=this.probeX;
             const show=Number.isFinite(at) && at>=this.x[0] && at<=this.x[1];
             this.positionLabel.textContent=show ? (this.pinned?"已固定 ":"横坐标 ")+reading(at)+" "+(this.panel.xUnit||"") :
                 "移动指针查看同一横坐标的读数";
             const tol=Math.max(Math.abs(at||0)*Number.EPSILON*8,(this.x[1]-this.x[0])*1e-11);
-            const lists=this.panel.traces.map(t=>show?valuesAt(t.points,at,tol):[]);
+            const lists=this.visibleTraces.map(t=>show?valuesAt(t.points,at,tol):[]);
             const reference=lists[this.reference.selectedIndex] || [];
             const x=show?this.px(at):0;
             if (show) svgNode(this.cursor,"line",{x1:x,x2:x,y1:this.area.top,y2:this.area.bottom,stroke:"#5b6671",
@@ -324,7 +432,7 @@
                 this.readCells[i][0].textContent=vals.length?vals.map(reading).join(" / "):"—";
                 this.readCells[i][1].textContent=reference.length===1 && vals.length===1 ? reading(vals[0]-reference[0]) : "—";
                 for (const v of vals) if (v>=this.y[0] && v<=this.y[1])
-                    svgNode(this.cursor,"circle",{cx:x,cy:this.py(v),r:3,stroke:this.panel.traces[i].color||"#24628b",fill:"white"});
+                    svgNode(this.cursor,"circle",{cx:x,cy:this.py(v),r:3,stroke:this.visibleTraces[i].color||"#24628b",fill:"white"});
             });
             const unit=this.panel.yUnit;
             dialog.querySelector(".zoom-readouts th:nth-child(2)").textContent=unit?"读数 / "+unit:"读数";
@@ -489,7 +597,7 @@
     button("reset").onclick = fit;
     dialog.addEventListener("keydown", event => {
         if ((!sourceSize && !dataView.active) || drag || dataView.drag || event.ctrlKey || event.metaKey || event.altKey
-                || event.target.closest("select")) return;
+                || event.target.closest("select,.zoom-curve-filter")) return;
         if (dataView.active && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)) {
             const [dx,dy]={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[event.key];
             dataView.nudge(dx,dy);event.preventDefault();return;
@@ -591,7 +699,7 @@
             chart.setAttribute("tabindex", "0");
             chart.setAttribute("aria-haspopup", "dialog");
             chart.setAttribute("role", "button");
-            chart.setAttribute("title", "点击图表可局部放大");
+            chart.setAttribute("title", "点击查看图表。有曲线数据时可勾选多条对照读数");
             if (!chart.hasAttribute("aria-label")) chart.setAttribute("aria-label", chartName(chart) + "，局部放大");
             chart.addEventListener("click", () => openChart(chart, chart));
             chart.addEventListener("keydown", event => {
@@ -611,8 +719,10 @@
             const preview = document.createElement("button");
             preview.type = "button";
             preview.className = "report-zoom-preview";
-            preview.textContent = "放大";
-            preview.setAttribute("aria-label", "放大查看" + chartName(link));
+            const caption = link.dataset.reportPlot ? "查看曲线" : "放大";
+            preview.textContent = caption;
+            preview.setAttribute("aria-label", caption + " · " + chartName(link));
+            if (link.dataset.reportPlot) preview.title = "按工件记录查看曲线";
             preview.setAttribute("aria-haspopup", "dialog");
             link.after(preview);
             preview.addEventListener("click", () => openChart(link, preview));

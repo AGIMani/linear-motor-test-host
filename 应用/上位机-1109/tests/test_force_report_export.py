@@ -10,7 +10,7 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP/'tools')]
 from prod_force_acceptance import REPORT_ANCHOR
-from prod_report import SUMMARY_DIR, Workpiece, save_json
+from prod_report import FORCE_REPORT_META, SUMMARY_DIR, Workpiece, save_json
 from prod_force_report_export import current_report
 import test_sequence_power_consent as ui_fixture
 
@@ -51,7 +51,8 @@ class ForceReportButtonsTests(unittest.TestCase):
             button.invoke()
             opened.assert_called_once_with(report.resolve().as_uri()+'#'+REPORT_ANCHOR)
             opened.reset_mock()
-            report.write_text('<html>旧报告</html>', encoding='utf-8')
+            report.write_text('<html>'+FORCE_REPORT_META+'<meta name="report-curve-viewer" content="2">'
+                              '切换曲线时自动缩放的旧报告</html>', encoding='utf-8')
             files = [p for p in session.folder.rglob('*') if p.is_file()]
             before = {p: hashlib.sha256(p.read_bytes()).digest() for p in files}
             button.invoke()

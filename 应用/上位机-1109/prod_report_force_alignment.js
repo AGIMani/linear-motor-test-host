@@ -22,12 +22,15 @@
         return values;
     }
 
-    function renderChart(svg, traces, force) {
+    function renderChart(svg, traces, force, selected) {
         svg.replaceChildren();
-        const points = traces.flatMap(trace => trace.points).filter(p => finite(p.x) && finite(p.y));
-        svg.parentElement.hidden = !points.length;
+        const visible = traces.filter(t => !selected.size || selected.has(t.speed));
+        const hasPoint = t => t.points.some(p => finite(p.x) && finite(p.y));
+        svg.parentElement.hidden = !visible.some(hasPoint);
         svg.reportPlot = null;
-        if (!points.length) return;
+        if (svg.parentElement.hidden) return;
+        // Speeds share one coordinate system within each raw or compensated chart.
+        const points = traces.flatMap(t => t.points).filter(p => finite(p.x) && finite(p.y));
         let xmin = Infinity, xmax = -Infinity, ymin = force ? 0 : Infinity, ymax = force ? 0 : -Infinity;
         for (const p of points) {
             xmin = Math.min(xmin, p.x); xmax = Math.max(xmax, p.x);
@@ -49,7 +52,7 @@
             xlabel:force ? "工件相对位置 / mm" : "磁栅实测位置 / mm", xUnit:"mm",
             ylabel:force ? "力 / N" : "原始 ADC / counts", yUnit:force ? "N" : "counts",
             xlim:[xmin,xmax], ylim:[ymin,ymax], zero:force,
-            traces:traces.map(trace => ({...trace, label:names[trace.name] + " · " + trace.label, marker:"circle"}))
+            traces:visible.map(trace => ({...trace, label:names[trace.name] + " · " + trace.label, marker:"circle"}))
         };
         const x = pos => left + (pos - xmin) / (xmax - xmin) * (right - left);
         const y = val => bottom - (val - ymin) / (ymax - ymin) * (bottom - top);
@@ -67,7 +70,7 @@
         svgElement(svg, "text", {transform:"translate(15 " + ((top + bottom) / 2) + ") rotate(-90)",
                                  "text-anchor":"middle", "font-size":14}, force ? "力 / N" : "原始 ADC / counts");
         if (force) svgElement(svg, "line", {x1:left, x2:right, y1:y(0), y2:y(0), stroke:"#d62728", "stroke-width":2, "data-zero":"0"});
-        for (const trace of traces) {
+        for (const trace of visible) {
             const group = svgElement(svg, "g", {"data-speed":trace.label, "data-series":trace.name});
             let path = "", lastValid = false;
             for (const p of trace.points) {
@@ -124,7 +127,7 @@
                 const data = force ? displayed(run, "pairs", raw) : displayed(run, "hall", raw).filter(p => p.direction === direction);
                 points = data.map(p => ({x:p.x, y:force && !p.valid ? null : p[name], joined:p.joined === true}));
             }
-            return {label:legendLabel(run, raw, force), color:run.color, name:force ? name : direction + "-" + name,
+            return {label:legendLabel(run, raw, force), speed:run.requested, color:run.color, name:force ? name : direction + "-" + name,
                     dashed:Boolean(index), points};
         }));
     }
@@ -201,7 +204,7 @@
         }
     }
 
-    function renderHallChart(runs, raw) {
+    function renderHallChart(runs, raw, selected) {
         const traces = [], keys = [];
         runs.forEach(run => {
             // A running older host can still supply a snapshot without channel colors.
@@ -216,7 +219,7 @@
             });
         });
         showLegend(id("force-hall-legend"), keys);
-        renderChart(id("aligned-hall-adc"), traces, false);
+        renderChart(id("aligned-hall-adc"), traces, false, selected);
     }
 
     function bindSpeedFilter(runs, selected, refresh) {
@@ -308,29 +311,30 @@
             for (const value of summaryFields(run)) row.insertCell().textContent = value;
         }
         function showView(raw) {
-            const withSamples = runs.filter(run => (!selected.size || selected.has(run.requested)) && hasSamples(run, raw));
+            const withSamples = runs.filter(run => hasSamples(run, raw));
+            const hasSelected = withSamples.some(run => !selected.size || selected.has(run.requested));
             view.dataset.view = raw ? "raw" : "compensated";
             id("force-view-title").textContent = raw ? "力与霍尔的原始图像" : "去回程力位置对齐与霍尔时间补偿结果";
             toggle.hidden = rawOnly;
             toggle.textContent = raw ? "返回对齐结果" : "查看原始图像";
             id("force-download").hidden = raw || !runs.some(run => hasSamples(run));
-            id("force-download").textContent = selected.size ? "下载全部速度的结果 CSV" : "下载结果 CSV";
+            id("force-download").textContent = runs.length>1 ? "下载全部速度的结果 CSV" : "下载结果 CSV";
             id("force-summary").hidden = raw && !rawOnly;
             for (const block of originalBlocks) block.hidden = !raw;
             id("force-progress").textContent = raw
                 ? (rawOnly ? "本轮显示可核实的原始数据。" : "当前显示按原始磁栅位置计算的结果。")
                 : "去回程力在共同位置取半和为齿槽力、半差为有符号动摩擦力。仅确认存在错位时，两程各平移 50%。"
                     + "有位置对齐结果 " + accepted.length + " / " + runs.length + " 档。";
-            id("force-plots").hidden = !withSamples.length;
-            id("force-speed-empty").hidden = !selected.size || withSamples.length > 0;
+            id("force-plots").hidden = !hasSelected;
+            id("force-speed-empty").hidden = !selected.size || hasSelected;
             const pairedOnly = withSamples.filter(run => (raw || !spatial(run)) && !run.raw_roundtrip && (run.raw_pairs || []).some(p => p.valid));
             id("force-roundtrip-caption").textContent = "去程力与回程力（实线 / 虚线）"
                 + (pairedOnly.length ? " · " + pairedOnly.map(run => run.label).join("、") + " 使用原始配对点" : "");
             const forceKeys = withSamples.map(run => ({label:legendLabel(run, raw), color:run.color}));
             showLegend(id("force-legend"), [...forceKeys, {label:"0 N 基准线", color:"#d62728"}]);
-            renderChart(id("aligned-roundtrip"), tracesFor(withSamples, "forward", "backward", true, raw), true);
-            renderChart(id("aligned-components"), tracesFor(withSamples, "cogging", "friction", true, raw), true);
-            renderHallChart(withSamples, raw);
+            renderChart(id("aligned-roundtrip"), tracesFor(withSamples, "forward", "backward", true, raw), true, selected);
+            renderChart(id("aligned-components"), tracesFor(withSamples, "cogging", "friction", true, raw), true, selected);
+            renderHallChart(withSamples, raw, selected);
         }
         bindSpeedFilter(runs, selected, () => {
             showPosition(selected);

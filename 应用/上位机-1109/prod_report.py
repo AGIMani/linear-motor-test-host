@@ -35,6 +35,7 @@ def csv_rows(file, rows, fields=None):
 SUMMARY_DIR = '重要数据汇总'
 FORCE_DIR = '齿槽力与摩擦力数据'
 FORCE_REPORT_META = '<meta name="experiment-1-force-report" content="1">'
+CURVE_VIEWER_META = '<meta name="report-curve-viewer" content="3">'
 CATEGORY = {'hall': '位置补偿表数据', 'thrust': '推力系数',
             'phase_hall': '电流影响霍尔', 'elec_alignment': '电角度标定', 'force': FORCE_DIR}
 LAYOUT = 2
@@ -223,7 +224,8 @@ class _ReportAssets:
             self._uris[file] = f'data:{mime};base64,{encoded}'
         return self._uris[file]
 
-    def link(self, relative, label):
+    def link(self, relative, label, model=None):
+        from prod_report_plot_data import plot_binding
         uri = self._uri(relative)
         if not uri:
             return ''
@@ -232,8 +234,9 @@ class _ReportAssets:
         # top-level data-URL navigation. Keep the original Unicode filename.
         plot_key = (f' data-plot-key="{escape(str(Path(relative).with_suffix("")), quote=True)}"'
                     if self._MIME.get(Path(relative).suffix.lower(), '').startswith('image/') else '')
-        return (f'<a href="{uri}" download="{name}" title="下载 {name}"{plot_key}>'
-                +escape(label)+'</a>')
+        attr, script = plot_binding(model, 'download:'+str(relative))
+        return (f'<a href="{uri}" download="{name}" title="下载 {name}"{plot_key}{attr}>'
+                +escape(label)+'</a>'+script)
 
     def image(self, relative, model=None):
         from prod_report_plot_data import plot_binding
@@ -246,8 +249,11 @@ class _ReportAssets:
         return f'<img src="{uri}" alt="{escape(path.stem, quote=True)}" data-plot-key="{key}"{attr}>'+script
 
 
-_REPORT_SHARING_NOTE = ('<p class="muted">本报告可单独转发、离线查看；'
-                        '点击数据或曲线链接可下载对应文件。点击图表后拖框可放大局部坐标，移动指针可读数，单击可固定读数。</p>')
+_REPORT_SHARING_NOTE = ('<p class="muted">点击图表后，点「多选曲线」即可勾选要一起看的曲线。'
+                        '可以先点「清空选择」再勾选，点「全选」可恢复全部曲线。'
+                        '也可在「显示曲线」中快速选看一条。切换曲线会保留当前坐标范围、缩放倍数和平移位置。'
+                        '拖框可放大，移动指针可读数，单击可固定读数。'
+                        '本报告可单独转发、离线查看，点击下载链接可保存原文件。</p>')
 
 
 def _save_report(file, parts):
@@ -699,7 +705,7 @@ class Workpiece:
         assessment = None
         assets = _ReportAssets(self.folder)
         parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>生产测试记录</title>',
-                 FORCE_REPORT_META,
+                 FORCE_REPORT_META, CURVE_VIEWER_META,
                  '<style>body{font:16px Microsoft YaHei,sans-serif;color:#24344b;background:#f1f5f9;margin:40px auto;max-width:1100px;padding:20px}section{background:white;padding:24px;margin:18px 0;border-radius:10px}table{border-collapse:collapse;width:100%}td,th{text-align:left;border-bottom:1px solid #ddd;padding:10px}img{max-width:100%}.muted{color:#65758b}h1{margin-bottom:4px}</style>',
                  '<h1>'+('【模拟数据】' if info['simulated'] else '')+'工件 '+escape(info['serial'])+'</h1>',
                  '<p class="muted">'+escape(info['recipe']['motor_size'])+' · Motor '+str(info['recipe']['motor_id'])+
@@ -801,7 +807,7 @@ class Workpiece:
 
         run_token = hall_report_run_token(hall_record) if dynamic_hall else ''
         parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>电机测试记录</title>',
-                 FORCE_REPORT_META,
+                 FORCE_REPORT_META, CURVE_VIEWER_META,
                  '<meta name="hall-time-compensation-run" content="'+escape(run_token, quote=True)+'">',
                  '<style>body{font:16px Microsoft YaHei,sans-serif;color:#24344b;background:#f1f5f9;margin:40px auto;max-width:1100px;padding:20px}section{background:white;padding:24px;margin:18px 0;border-radius:10px}table{border-collapse:collapse;width:100%}td,th{text-align:left;border-bottom:1px solid #ddd;padding:8px}img{max-width:100%}.muted{color:#65758b}h1{margin-bottom:4px}a{color:#126bb0;margin-right:14px}</style>',
                  '<h1>'+('【模拟数据】' if info.get('simulated') else '')+'电机编号 '+escape(str(info.get('serial')))+'</h1>',
@@ -870,7 +876,10 @@ class Workpiece:
                              link(f'{hall_name}/结果.json','结果 JSON')+'</p>')
                 if completed_dynamic:
                     parts.append('<div data-force-original>')
-                    parts.append(link(f'{hall_name}/测量曲线.png','下载采集时的测量总图'))
+                    overview = f'{hall_name}/测量曲线.png'
+                    model = _overview_model(assets, overview, task, result, info.get('simulated'),
+                                            comparison_runs=comparison_runs or None, position_runs=position_runs)
+                    parts.append(link(overview, '下载采集时的测量总图', model))
                 parts.append('<p>'+link(FORCE_DIR+'/摩擦力数据.csv','摩擦力数据')+
                              link(FORCE_DIR+'/齿槽力数据.csv','齿槽力数据')+
                              link(FORCE_DIR+'/齿槽力_摩擦力.csv','合力汇总')+'</p>')
@@ -908,7 +917,8 @@ class Workpiece:
                     ):
                         if speed_comparison.report_image_matches(self.folder, hall_recipe, hall_origin,
                                                                  info['simulated'], relative_png=path, refresh_plot=output is None):
-                            parts.append('<p>'+link(path, title)+link(str(Path(path).with_suffix('.csv')), table)+'</p>')
+                            model = speed_comparison.saved_plot_model(self.folder/path)
+                            parts.append('<p>'+link(path, title, model)+link(str(Path(path).with_suffix('.csv')), table)+'</p>')
                     for note in speed_comparison.roundtrip_report_notes(self.folder, hall_recipe, hall_origin, info['simulated']):
                         parts.append('<p class="muted">'+escape(str(note))+'</p>')
                     parts.append('</div>')
@@ -948,10 +958,20 @@ class Workpiece:
                 position_count = len(result_positions) or THRUST_POSITION_COUNT
                 for index in range(1, position_count + 1):
                     base = f'推力系数/位置{index}'
+                    curve = base+'/曲线.png'
+                    model = None
+                    if (self.folder/curve).is_file():
+                        try:
+                            record_file = self.folder/base/'结果.json'
+                            position = (json.loads(record_file.read_text(encoding='utf-8-sig')) if record_file.is_file()
+                                        else result_positions[index-1])
+                            model = _plot_thrust_position(position, index)
+                        except (ImportError, IndexError, KeyError, OSError, TypeError, ValueError):
+                            pass  # Older captures may only have the picture.
                     parts.append('<p><b>位置'+str(index)+'</b>　'+
                                  link(base+'/推力系数.csv','推力系数')+
                                  link(base+'/电流档位.csv','电流档位')+
-                                 link(base+'/曲线.png','曲线')+'</p>')
+                                 link(curve, '曲线', model)+'</p>')
                 parts.append(_overview_image(assets, '推力系数/测量曲线.png', task, result, info.get('simulated')))
             elif task == 'phase_hall':
                 parts.append('<p>'+link('电流影响霍尔/points.csv','逐点数据')+
@@ -1438,10 +1458,6 @@ def write_force_split(folder, pairs):
 def write_thrust_positions(folder, positions):
     """One subfolder per thrust position, with fixed-name CSV/chart/JSON."""
     folder = Path(folder)
-    import matplotlib
-    matplotlib.use('Agg')
-    from matplotlib import pyplot as plt
-    plt.rcParams.update({'font.sans-serif':['Microsoft YaHei','SimHei','DejaVu Sans'], 'axes.unicode_minus':False})
     for index, position in enumerate(positions, 1):
         target = folder/f'位置{index}'
         target.mkdir(parents=True, exist_ok=True)
@@ -1457,20 +1473,29 @@ def write_thrust_positions(folder, positions):
                  偏差mm=row.get('deviation_mm',''),容差mm=row.get('tolerance_mm',''),
                  关闭确认=row.get('off_state','')) for row in position['levels']])
         save_json(target/'结果.json', position)
-        levels = position['levels']
-        measured = []
-        for row in levels:
-            if not row.get('valid'):
-                continue
-            try:
-                iq,force = float(row.get('iq_A')),thrust_force_value(row)
-            except (TypeError,ValueError):
-                continue
-            if math.isfinite(iq) and math.isfinite(force):
-                measured.append((iq,force))
-        x = [point[0] for point in measured]
-        y = [point[1] for point in measured]
-        fig, ax = plt.subplots(figsize=(7, 4), layout='constrained')
+        _plot_thrust_position(position, index, target/'曲线.png')
+
+
+def _plot_thrust_position(position, index, target=None):
+    import matplotlib
+    matplotlib.use('Agg')
+    from matplotlib import pyplot as plt
+    plt.rcParams.update({'font.sans-serif':['Microsoft YaHei','SimHei','DejaVu Sans'], 'axes.unicode_minus':False})
+    levels = position['levels']
+    measured = []
+    for row in levels:
+        if not row.get('valid'):
+            continue
+        try:
+            iq,force = float(row.get('iq_A')),thrust_force_value(row)
+        except (TypeError,ValueError):
+            continue
+        if math.isfinite(iq) and math.isfinite(force):
+            measured.append((iq,force))
+    x = [point[0] for point in measured]
+    y = [point[1] for point in measured]
+    fig, ax = plt.subplots(figsize=(7, 4), layout='constrained')
+    try:
         if measured:
             ax.plot(x, y, 'o-', label=position['name']+'实测')
         else:
@@ -1485,10 +1510,12 @@ def write_thrust_positions(folder, positions):
                          (' · 需复核' if not kt['valid'] else ''))
         ax.grid(alpha=.25)
         if measured:ax.legend()
-        try:
-            fig.savefig(target/'曲线.png', dpi=140)
-        finally:
-            plt.close(fig)
+        if target is None:
+            from prod_report_plot_data import figure_model
+            return figure_model(fig)
+        fig.savefig(target, dpi=140)
+    finally:
+        plt.close(fig)
 
 
 def _draw_force_speed_axes(axes, runs):
@@ -1677,15 +1704,18 @@ def _alignment_plot_model(base, plotter):
         return None
 
 
-def _overview_image(assets, relative, task, result, simulated):
-    model = None
+def _overview_model(assets, relative, task, result, simulated, **series):
     if task in ('hall', 'thrust', 'force') and result and (assets.folder/relative).is_file():
         try:
-            model = plot_result(None, task, result, simulated, model_only=True)
+            return plot_result(None, task, result, simulated, model_only=True, **series)
         except (ImportError, TypeError, KeyError, ValueError, IndexError):
             # Some historical records contain only the exported image and summary.
             pass
-    return assets.image(relative, model)
+    return None
+
+
+def _overview_image(assets, relative, task, result, simulated):
+    return assets.image(relative, _overview_model(assets, relative, task, result, simulated))
 
 
 def plot_result(folder, task, result, simulated=False, *, comparison_runs=None, position_runs=None, model_only=False):

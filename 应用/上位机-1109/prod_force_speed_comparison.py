@@ -373,14 +373,25 @@ def draw_speed_series(ax, series):
     ax.xaxis.set_major_formatter(StrMethodFormatter('{x:.0f}'))
     if series:
         ax.yaxis.set_major_locator(MaxNLocator(nbins=15, steps=[1, 2, 2.5, 5, 10]))
-    for line in series:
-        x, force = zip(*line['points'])
-        ax.plot(x, force, color=line['color'], linestyle='--' if line['dash'] else '-',
+    # A missing measurement splits the path, but still belongs to the same selectable curve.
+    curves = []
+    for segment in series:
+        if segment['name'] or not curves:
+            curves.append((segment, [], []))
+        _, positions, forces = curves[-1]
+        if positions:
+            positions.append(math.nan)
+            forces.append(math.nan)
+        x, force = zip(*segment['points'])
+        positions.extend(x)
+        forces.extend(force)
+    for line, positions, forces in curves:
+        ax.plot(positions, forces, color=line['color'], linestyle='--' if line['dash'] else '-',
                 linewidth=1.5, marker='.', markersize=3, label=line['name'] or None)
     ax.axhline(0., color=ZERO_COLOR, linewidth=1.6, label='0 N 基准线')
 
 
-def _plot_roundtrip(target, recipe, runs, simulated):
+def _plot_roundtrip(target, recipe, runs, simulated, *, model_only=False):
     series = roundtrip_line_series(runs)
     import matplotlib
     matplotlib.use('Agg')
@@ -400,6 +411,9 @@ def _plot_roundtrip(target, recipe, runs, simulated):
         ax.legend(loc='upper center', bbox_to_anchor=(.5, -.12), ncol=3, fontsize=9)
         fig.suptitle('同色表示同一速度；实线为去程力，虚线为回程力；箭头表示“设定→指令速度”。\n'
             '使用采集实际位置及各轮已置零单次力，不重复扣零、不作水平对齐；缺点、无效点和采样段边界断线。', fontsize=10)
+        if model_only:
+            from prod_report_plot_data import figure_model
+            return figure_model(fig) if series else None
         temporary = target.with_suffix('.tmp.png')
         fig.savefig(temporary, dpi=150, metadata={'Description': PLOT_VERSION})
         temporary.replace(target)
@@ -456,7 +470,7 @@ def roundtrip_report_notes(root, recipe, origin, simulated):
     return []
 
 
-def _plot_components(target, recipe, runs, simulated):
+def _plot_components(target, recipe, runs, simulated, *, model_only=False):
     series = line_series(runs)
     import matplotlib
     matplotlib.use('Agg')
@@ -472,6 +486,9 @@ def _plot_components(target, recipe, runs, simulated):
         ax.grid(alpha=.25)
         ax.legend(loc='upper center', bbox_to_anchor=(.5, -.12), ncol=3, fontsize=9)
         fig.suptitle('同色表示同一速度；实线为齿槽力，虚线为摩擦力。箭头表示“设定速度→实际指令速度”。', fontsize=10)
+        if model_only:
+            from prod_report_plot_data import figure_model
+            return figure_model(fig) if series else None
         temporary = target.with_suffix('.tmp.png')
         fig.savefig(temporary, dpi=150, metadata={'Description': PLOT_VERSION})
         temporary.replace(target)
@@ -505,6 +522,16 @@ def export_comparison(capture, recipe, result, simulated, *, runs=None):
                     摩擦力N=pair['friction_force_N'], 来源=run['source']))
     csv_rows(target.with_suffix('.csv'), rows)
     export_roundtrip_comparison(root, recipe, runs, simulated)
+
+
+def saved_plot_model(png):
+    """Use the same archived inputs and segment breaks as the downloadable comparison."""
+    try:
+        document = _json(png.with_suffix('.json'))
+        plot = _plot_roundtrip if png.stem == ROUNDTRIP_STEM else _plot_components
+        return plot(None, document['recipe'], document['runs'], document['simulated'], model_only=True)
+    except (ImportError, OSError, ValueError, TypeError, KeyError, IndexError):
+        return None
 
 
 def report_image_matches(root, recipe, origin, simulated, *, relative_png=RELATIVE_PNG, refresh_plot=False):

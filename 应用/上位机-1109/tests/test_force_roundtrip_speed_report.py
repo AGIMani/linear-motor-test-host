@@ -222,8 +222,12 @@ class RoundtripSpeedReportTests(unittest.TestCase):
         chart = svg.read_text(encoding='utf-8')
         self.assertIn('1→1.02 mm/s · 去程力', chart)
         self.assertIn('3 mm/s · 摩擦力', chart)
-        with patch('prod_report.plot_result', side_effect=AssertionError('completed plot was rendered twice')):
+        plot_files = [folder/'测量曲线.png', folder/'测量曲线.svg']
+        before = [p.stat().st_mtime_ns for p in plot_files]
+        with patch('prod_report.plot_result', wraps=plot_result) as render:
             self.work.write_html()
+        self.assertTrue(all(call.kwargs.get('model_only') and call.args[0] is None for call in render.call_args_list))
+        self.assertEqual([p.stat().st_mtime_ns for p in plot_files], before)
         self.assertEqual((folder/'结果.json').read_bytes(), original_result)
 
 

@@ -3541,17 +3541,17 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if r:self.open_path(self.session.folder/r['folder'])
         else:self.notify('本工件尚未开始该项测量')
 
-    def _show_report_file(self, path, *, force_section=False):
-        if not force_section:
+    def _show_report_file(self, path, *, anchor=''):
+        if not anchor:
             self.open_path(path)
             return
         try:
-            if not webbrowser.open(path.resolve().as_uri()+'#'+REPORT_ANCHOR):
+            if not webbrowser.open(path.resolve().as_uri()+'#'+anchor):
                 self.notify('请用浏览器打开报告 '+str(path))
         except OSError as exc:
             self.notify(str(exc))
 
-    def _start_report_export(self, source, output, *, single=False, force_section=False):
+    def _start_report_export(self, source, output, *, single=False, anchor=''):
         # Report rendering uses Matplotlib. Isolate it from acquisition workers and Tk's
         # plotting state, and keep all experiment controls available during an export.
         key = output if single else 'batch'
@@ -3581,7 +3581,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 return
             self.notify('判定报告已保存到 '+str(path))
             if not single or (self.session is session and self._measurement_view_generation == generation):
-                self._show_report_file(path, force_section=force_section)
+                self._show_report_file(path, anchor=anchor)
 
         def render():
             try:
@@ -3643,31 +3643,32 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if record.get('archived'):
             try:
                 report = write_archived_force_report(self.session.folder, record, self.simulate)
-                self._show_report_file(report, force_section=True)
+                self._show_report_file(report, anchor=REPORT_ANCHOR)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self.notify('归档判定报告生成失败。'+str(exc))
             return
         self.open_report(force_section=True)
 
-    def open_report(self, *, force_section=False):
+    def open_report(self, *, force_section=False, anchor=''):
         if not self.session:
             self.notify('当前工件尚无测试报告')
             return
         report = self.session.report_path()
         source = self.session.folder/'工件记录.json'
+        if force_section:
+            anchor = REPORT_ANCHOR
         if not source.is_file() and not force_section:
-            self.open_path(report)
+            self._show_report_file(report, anchor=anchor)
             return
-        # Old HTMLs loaded by the read-only history lookup predate the verdict.
-        # Keep those snapshots intact and reuse the upgraded copy on later clicks.
+        # Open the current viewer while retaining the original historical report.
         if current_report(report, source):
-            self._show_report_file(report, force_section=force_section)
+            self._show_report_file(report, anchor=anchor)
             return
         upgraded = report.with_name('含实验1判定_测试报告.html')
         if current_report(upgraded, source):
-            self._show_report_file(upgraded, force_section=force_section)
+            self._show_report_file(upgraded, anchor=anchor)
             return
-        self._start_report_export(self.session.folder, upgraded, single=True, force_section=force_section)
+        self._start_report_export(self.session.folder, upgraded, single=True, anchor=anchor)
 
 
 def main(argv=None):
