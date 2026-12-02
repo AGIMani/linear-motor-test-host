@@ -638,7 +638,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             adc_chart.pack(fill='both',expand=True)
             adc_parameters=tk.StringVar(value='图1重要参数：等待霍尔位置标定结果')
             self._label(adc_page,textvariable=adc_parameters,wraplength=1000,font=(FONT,11))
-            self._label(hall_page,'起点重算板端零角。去程按 0.1 mm 霍尔位置制表，回程独立验证。',style='Sub.TLabel')
+            self._label(hall_page,'去程建立位置表，回程独立验证。板端一维位置回折时，使用上位机双通道标定。',style='Sub.TLabel')
             self._editable(ttk.Button(hall_page, text='将本工件位置补偿表写入板端', command=self.save_workpiece_lut)).pack(anchor='w')
             self._label(force_page,'不同速度自动叠加；同色为同一速度，实线为齿槽力、虚线为摩擦力；红线为 0 N。速度箭头表示“设定→指令”。',style='Sub.TLabel')
             self._build_manual_force_alignment(force_page)
@@ -2783,6 +2783,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             record = self.session.data['measurements'].get('hall') or {}
             folder = self.session.folder / record['folder']
             payload = json.loads((folder/'结果.json').read_text(encoding='utf-8-sig'))
+            if payload.get('host_adc_path'):
+                self.notify('本工件使用上位机双通道位置标定，当前固件仅支持一维位置表')
+                return
             if (record.get('state') != 'completed' or payload.get('simulated') is not False
                     or not payload.get('hall_quality_valid') or not payload.get('position_lut')
                     or not payload.get('hall_fitted') or not same_origin_recipe(payload.get('recipe'), recipe)

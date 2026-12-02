@@ -349,8 +349,7 @@ def _with_hall_force(result, previous, force, expected, rows):
         minimum = coverage.get('minimum_fraction', .9)
         coverage['sufficient'] = (all(v/expected >= minimum for v in coverage['force_valid_per_leg'].values())
             and coverage['valid_pairs']/coverage['pair_denominator'] >= minimum
-            and coverage['hall_recorded']/max(1, coverage['hall_planned']) >= minimum
-            and result.get('hall_fitted') is True)
+            and minimum <= coverage['hall_recorded']/max(1, coverage['hall_planned']) <= 1)
         _show_sampling_coverage(result)
     return result
 
@@ -365,6 +364,9 @@ def finish_result(task, result):
             result['summary'] = (f"0.1 mm 查表 · {len(table['offset_um'])} 个节点 · 去程 RMSE "
                                  f"{out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
                                  f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
+        if result.get('host_adc_path'):
+            result['summary'] = (f"上位机双通道位置标定 · {len(result['host_adc_path']['position_mm'])} 个节点\n"
+                                 + result['summary'] + '\n本次标定用于上位机测量和报告。板端使用独立的一维表协议。')
         if result.get('hall_partial_fit'):
             coverage = result.get('phase_coverage_cycles', {})
             result['summary'] += (
@@ -389,12 +391,25 @@ def refresh_hall_result(folder,result,settings):
         result['hall_fitted']=True;result['hall_quality_valid']=fresh['quality_valid']
     except (OSError,ValueError,KeyError,TypeError) as exc:
         from prod_calibration import reference_hall_result
-        result=finish_result('hall',reference_hall_result(result))
+        if result.get('metrics'):
+            result=finish_result('hall',reference_hall_result(result))
+        else:
+            result.update(getattr(exc, 'capture', {}))
+            result.update(hall_fitted=False, hall_fit_error=str(exc), notes=[],
+                          summary='霍尔位置标定失败：'+str(exc))
         result['quality_valid']=False;result['hall_quality_valid']=False
         result.setdefault('notes',[]).append('历史原始 ADC 无法重新核验：'+str(exc))
     if result.get('force'):
         result['summary']=result['force']['summary']+'\n'+result['summary']
         result['quality_valid']=result['hall_quality_valid'] and result['force']['quality_valid']
+    cover = result.get('sampling_coverage')
+    if cover and result.get('hall_recorded_points') is not None and result.get('force'):
+        from prod_dynamic_sampling import coverage, read_analysis_force_rows
+        path = Path(folder)/'原始数据/force_points.csv'
+        if path.is_file():
+            rows = read_analysis_force_rows(path)
+            result['sampling_coverage'] = coverage(rows, cover['planned_per_leg'], result['force'], result)
+            _show_sampling_coverage(result)
     if result.get('speed_sweep'):
         from prod_force_sweep import CAPTION
         result['summary']='已完成三档往返：'+CAPTION+'。\n'+result['summary']
@@ -428,7 +443,8 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
         result['hall_fitted']=True
         result['hall_quality_valid']=result['quality_valid']
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        result=dict(hall_fitted=False,hall_quality_valid=False,notes=['霍尔位置标定失败：'+str(exc)],
+        result=dict(getattr(exc, 'capture', {}), hall_fitted=False, hall_quality_valid=False,
+                    hall_fit_error=str(exc), notes=['霍尔位置标定失败：'+str(exc)],
                     summary='霍尔位置标定失败：'+str(exc))
         if skipped:
             result['summary'] += f'\n已跳过 {len(skipped)} 个测点；缺失点不参与拟合'

@@ -14,7 +14,7 @@ from bench_force_angle_stream import pair_sample, MOTOR_VELOCITY_WINDOW_S
 from bench_phase_pwm import PwmAckTimeout, PwmHallRun, PwmSample
 from hcanbus_fd import CanTransmitError
 from bench_static_capture import StaticCapture, Stopped
-from bench_stepper import wait_stopped
+from bench_stepper import MotionNotStopped, wait_stopped
 
 
 class StationaryTimeout(RuntimeError):
@@ -213,6 +213,45 @@ class _Motion(StaticCapture):
             self.owner.stationary_waits.append(record)
             self._row('stationary_waits', record)
 
+    def _start_from_standstill(self, target, gain, correction_budget_mm, deadline, checked):
+        """Plan from a fresh stationary window. Only a confirmed pre-write refusal can be repeated."""
+        arrival = self.config['arrival_mm']
+        ready_by = deadline
+        anchor_mm = anchor_pulse = None
+        while True:
+            start, motor = _stationary_feedback(
+                self.service, check=checked, drain=self.drain_raw,
+                timeout=max(0., ready_by - time.monotonic()), verify_motor_target=True,
+                target_mm=anchor_mm, arrival_mm=arrival, expected_motor_target=anchor_pulse)
+            checked()
+            if abs(start.value - target) <= arrival + 1e-9:
+                return start, motor, 0
+            commanded_target = start.value + (target - start.value) * gain
+            pulses = self.mechanics.bounded_pulses(start.value, commanded_target)
+            if not pulses:
+                raise RuntimeError('端点剩余距离不足一个可达脉冲，未继续运动')
+            if correction_budget_mm is not None:
+                distance = abs(pulses) * self.mechanics.mm_per_rev / self.mechanics.pulses_per_rev
+                if distance > correction_budget_mm + 1e-9:
+                    raise RuntimeError('补走脉冲量化后超出累计距离上限，未继续运动')
+
+            def dispatch():
+                try:
+                    self.service.move_pulses(pulses, self.mechanics, start.value, arrival)
+                except MotionNotStopped:
+                    # The driver guarantees neither the distance nor the start register was written.
+                    return False
+                return True
+
+            if time.monotonic() >= ready_by:
+                raise StationaryTimeout('发令前未能在时限内确认停稳，未发送本步位移指令')
+            if self.owner.call_with_poll(dispatch):
+                return start, motor, pulses
+            if anchor_mm is None:
+                anchor_mm, anchor_pulse = start.value, motor.target
+                ready_by = min(deadline, time.monotonic() + self.STATIONARY_RETRY_S)
+                self.owner.on_status('换向或起步前速度有波动，正在重新确认步进与磁栅停稳')
+
     def arrive(self, target, segment=None):
         """Verify pulses and stationary scale, then correct a bounded endpoint error.
 
@@ -231,22 +270,12 @@ class _Motion(StaticCapture):
             return self.check()
 
         while True:
-            start = stable_scale(self.service, check=checked, drain=self.drain_raw,
-                                 timeout=max(0., deadline-time.monotonic()), verify_motor_target=True)
-            before = checked()['stepper']
-            if abs(start.value-target) <= c['arrival_mm']+1e-9:
-                return start
-            commanded_target = start.value+(target-start.value)*gain
-            pulses = self.mechanics.bounded_pulses(start.value, commanded_target)
+            budget = c['arrival_correction_limit_mm'] - total_correction if corrections else None
+            start, before, pulses = self._start_from_standstill(target, gain, budget, deadline, checked)
             if not pulses:
-                raise RuntimeError('端点剩余距离不足一个可达脉冲，未继续运动')
+                return start
             if corrections:
-                distance = abs(pulses)*self.mechanics.mm_per_rev/self.mechanics.pulses_per_rev
-                if total_correction+distance > c['arrival_correction_limit_mm']+1e-9:
-                    raise RuntimeError('补走脉冲量化后超出累计距离上限，未继续运动')
-                total_correction += distance
-            self.owner.call_with_poll(lambda:self.service.move_pulses(
-                pulses, self.mechanics, start.value, c['arrival_mm']))
+                total_correction += abs(pulses) * self.mechanics.mm_per_rev / self.mechanics.pulses_per_rev
             launched = time.monotonic()
             previous = None
             while True:

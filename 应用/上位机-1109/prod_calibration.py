@@ -15,6 +15,13 @@ PARTIAL_CYCLE_HALL_MOTORS = frozenset(('小电机', '中电机'))
 PARTIAL_CYCLE_HALL_MOTOR_IDS = frozenset((1, 2, 4, 5))
 
 
+def hall_table_filename(result):
+    if result.get('host_adc_path'):
+        from prod_hall_adc_path import TABLE_FILE
+        return TABLE_FILE
+    return '位置补偿表.csv' if result.get('position_lut') else '六参数.csv'
+
+
 def _profile_value(profile, key, default=None):
     """Read a profile field from either the runtime dataclass or saved JSON."""
     if isinstance(profile, dict):
@@ -143,7 +150,7 @@ def prepare_points(points, samples, profile, current_limit=30., *, require_raw_f
 def reference_hall_result(result):
     """Use the same workpiece input for curves AND parameters; migrate old board fits once."""
     result=copy.deepcopy(result)
-    if result.get('position_lut'):return result
+    if result.get('position_lut') or result.get('host_adc_path'):return result
     series=result.get('series')
     if not series or not series.get('raw_mm'):return result
     raw=np.asarray(series.get('raw_absolute_mm',series['raw_mm']),dtype=float)
@@ -379,6 +386,12 @@ def fit_hall(matrix, truth, phases, directions, profile, settings):
                     fit_mask=(outbound_fit|returning_fit).tolist())))
 
 
+class HallFitError(ValueError):
+    def __init__(self, error, capture):
+        super().__init__(str(error))
+        self.capture = capture
+
+
 def analyze_capture(folder, task, settings):
     folder = Path(folder)
     metadata = json.loads((folder/'config.json').read_text(encoding='utf-8-sig'))
@@ -400,7 +413,9 @@ def analyze_capture(folder, task, settings):
                 raise ValueError('跳过点数或计划与采集结果不一致')
     except HallResumeError as exc:
         raise ValueError(str(exc)) from exc
-    if len(points)+len(skipped) != int(state['planned_points']):
+    if (len(points)+len(skipped) != int(state['planned_points']) or
+            (acquisition_mode == 'continuous_position_trigger' and not skipped
+             and all(k in state for k in ('points', 'processed_points', 'force_points')))):
         if acquisition_mode != 'continuous_position_trigger' or skipped:
             raise ValueError('测点数与计划不符，缺失点不参与完整霍尔标定')
         from prod_dynamic_hall import missing_hall_points
@@ -419,21 +434,27 @@ def analyze_capture(folder, task, settings):
     samples=read_csv(folder/'point_hall_samples.csv')
     if task != 'hall':
         raise ValueError('只支持霍尔位置标定')
-    if 'position_datum' in capture_config:
-        from prod_position_lut import make_result
-        result = make_result(folder, metadata, profile, settings)
-    else:
-        matrix, truth, phases, directions = prepare_points(points, samples, profile,
-            float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
-            acquisition_mode=acquisition_mode)
-        result = fit_hall(matrix, truth, phases, directions, profile, settings)
+    capture = dict(profile=profile, hall_adc=hall_adc_series(points, samples, acquisition_mode=acquisition_mode),
+                   adc_source='CAN TLM3 字节 44～45 Sin、46～47 Cos，小端 uint16；原始 ADC counts，不换算为 mm')
     if acquisition_mode == 'continuous_position_trigger':
-        result['acquisition_mode'] = acquisition_mode
+        capture.update(acquisition_mode=acquisition_mode, hall_capture_complete=not missing,
+                       hall_missing_count=len(missing), hall_missing_points=missing,
+                       hall_recorded_points=len(points), hall_planned_points=int(state['planned_points']))
+    try:
+        if 'position_datum' in capture_config:
+            from prod_position_lut import make_result
+            result = make_result(folder, metadata, profile, settings)
+        else:
+            matrix, truth, phases, directions = prepare_points(points, samples, profile,
+                float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
+                acquisition_mode=acquisition_mode)
+            result = fit_hall(matrix, truth, phases, directions, profile, settings)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        raise HallFitError(exc, capture) from exc
+    result.update(capture)
+    if acquisition_mode == 'continuous_position_trigger':
         result['fit'] = result['fit'].replace('去程停稳点等权拟合；逐帧基函数先求均值',
                                             '去程位置触发单帧等权拟合；使用对应时刻磁栅真值')
-        result.update(hall_capture_complete=not missing, hall_missing_count=len(missing),
-                      hall_missing_points=missing, hall_recorded_points=len(points),
-                      hall_planned_points=int(state['planned_points']))
         if missing:
             result['quality_valid'] = False
             result['notes'].append(
@@ -447,9 +468,7 @@ def analyze_capture(folder, task, settings):
         definition='magnetic_truth_mm = magnetic_relative_mm',
         raw_definition='source Hall position with angle_sign already applied; one outbound zero shared by both legs',
         method='captured workpiece coordinates; no fitted direction, scale or return-leg zero adjustment')
-    if result.get('position_lut'):
+    if result.get('position_lut') or result.get('host_adc_path'):
         result['comparison_frame'] = dict(version=3, definition='板端未补偿位置、同一时刻磁栅工件真值',
                                           datum=capture_config['position_datum'])
-    result['hall_adc']=hall_adc_series(points,samples, acquisition_mode=acquisition_mode)
-    result['adc_source']='CAN TLM3 字节 44～45 Sin、46～47 Cos，小端 uint16；原始 ADC counts，不换算为 mm'
     return result

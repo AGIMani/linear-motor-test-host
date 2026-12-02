@@ -48,7 +48,7 @@ def _rows(path):
         yield from csv.DictReader(stream)
 
 
-def _pair_segment(folder, cfg, direction, start, end, current_limit):
+def _pair_segment(folder, cfg, direction, start, end, current_limit, adc):
     # ProductionApp selects the configured bench tools before measurements start.
     from bench_telemetry import passive_current_complete
 
@@ -88,13 +88,18 @@ def _pair_segment(folder, cfg, direction, start, end, current_limit):
         if b[2] != a[2]+1 or b[0]-a[0] > cfg['pair_gap_s']:
             continue
         truth = a[1] + (b[1]-a[1]) * ((t-a[0])/(b[0]-a[0]))
+        if adc is not None:
+            adc.append(struct.unpack_from('<2H', frame, 44))
         yield (direction, raw, truth, t, int(row['seq']))
 
 
-def measured_pairs(folder, cfg, current_limit, simulated=False):
+def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None):
     if simulated:
+        rows = list(_rows(folder/'position_lut_samples.csv'))
+        if adc is not None and all(r.get('sin_raw') and r.get('cos_raw') for r in rows):
+            adc.extend((float(r['sin_raw']), float(r['cos_raw'])) for r in rows)
         return [(r['direction'], float(r['raw_mm']), float(r['truth_mm']), float(r['t']), int(r['seq']))
-                for r in _rows(folder/'position_lut_samples.csv')]
+                for r in rows]
     pairs = []
     previous = folder/'previous_capture'
     parts = sorted(previous.glob('segment_*'), key=lambda p: int(p.name.split('_')[-1])) if previous.exists() else []
@@ -118,13 +123,16 @@ def measured_pairs(folder, cfg, current_limit, simulated=False):
                 if not retained: continue
                 end = min(end, max(retained)) if end is not None else max(retained)
             if end is None: raise ValueError('连续测量缺少本次行程的结束时间')
-            pairs.extend(_pair_segment(part, cfg, direction, start, end, current_limit))
+            pairs.extend(_pair_segment(part, cfg, direction, start, end, current_limit, adc))
     return pairs
 
 
 def series_for(pairs, table):
+    return position_series(pairs, corrected(table, [p[1] for p in pairs]))
+
+
+def position_series(pairs, estimate):
     legs, raw, truth, times, seq = map(list, zip(*pairs))
-    estimate = corrected(table, raw)
     result = dict(direction=legs, position_mm=truth, raw_mm=raw, corrected_mm=estimate.tolist(),
                   hall_mono_s=times, hall_seq=seq)
     metrics = {}
@@ -138,7 +146,8 @@ def series_for(pairs, table):
 
 def make_result(folder, metadata, profile, settings):
     cfg = metadata['config']
-    pairs = measured_pairs(folder, cfg, float(settings['passive_current_limit_counts']), metadata.get('simulated', False))
+    adc = []
+    pairs = measured_pairs(folder, cfg, float(settings['passive_current_limit_counts']), metadata.get('simulated', False), adc=adc)
     origin = cfg['position_datum']
     if origin >> 16 != TAG >> 16 or not pairs:
         raise ValueError('请在工件起点重算并保存板端霍尔零点后重新采集')
@@ -163,9 +172,28 @@ def make_result(folder, metadata, profile, settings):
     table = dict(datum=origin, zero_rad=cfg['position_zero_rad'], first_index=first, step_mm=STEP,
                  offset_um=offsets, outbound_counts=counts)
     table['crc32'] = table_crc(table)
-    if not valid_table(table):
-        raise ValueError('查表后的板端位置出现回折，请检查工件零点、磁栅方向和原始配对')
-    series, metrics = series_for(pairs, table)
+    if valid_table(table):
+        calibration = dict(position_lut=table, model='板端未补偿位置 + 0.1 mm 分档的磁栅差值线性插值',
+                           fit='同一工件零点；去程按原始霍尔位置分档取磁栅减霍尔的中位数，回程独立验证')
+        series, metrics = series_for(pairs, table)
+    elif any(b - a <= -100 for a, b in zip(offsets, offsets[1:])):
+        # A scalar table cannot represent a fold. Keep the extra information in the two raw channels.
+        if len(adc) != len(pairs):
+            raise ValueError('板端位置表回折，缺少同步的双通道原始 ADC，无法重算上位机位置')
+        from prod_hall_adc_path import fit_path, position_from_adc, validation_limits
+        path = fit_path(pairs, adc, cfg)
+        series, metrics = position_series(pairs, position_from_adc(path, adc))
+        series['adc'] = [list(reading) for reading in adc]
+        rmse_limit, max_limit = validation_limits(settings)
+        error = metrics['return_validation']['after']
+        if error['rmse_mm'] > rmse_limit or error['max_abs_mm'] > max_limit:
+            raise ValueError(f"双通道位置回程验证超限。RMSE {error['rmse_mm']:.4f}/{rmse_limit:g} mm，"
+                             f"最大误差 {error['max_abs_mm']:.4f}/{max_limit:g} mm，请复核霍尔信号")
+        calibration = dict(host_adc_path=path, validation_stroke_mm=[cfg['start_mm'], cfg['end_mm']],
+                           model='上位机双通道霍尔位置标定',
+                           fit='按去程磁栅位置建立 Sin/Cos 轨迹，回程仅以双通道 ADC 估计位置并与磁栅独立比较')
+    else:
+        raise ValueError('板端位置表的零位、范围或 CRC 校验失败')
     issues = []
     for leg in ('outbound', 'return'):
         truth = [p[2] for p in pairs if p[0] == leg]
@@ -176,8 +204,8 @@ def make_result(folder, metadata, profile, settings):
         if limit is not None:
             if not math.isfinite(float(limit)) or limit <= 0: raise ValueError('回程验收门限无效')
             if metrics['return_validation']['after'][key] > limit: issues.append('回程验证超过门限 '+key)
-    return dict(position_lut=table, series=series, metrics=metrics, profile=profile,
-                model='板端未补偿位置 + 0.1 mm 分档的磁栅差值线性插值', quality_valid=not issues,
+    if 'host_adc_path' in calibration and issues:
+        raise ValueError('双通道位置标定未通过全行程验证。'+'、'.join(issues))
+    return dict(**calibration, series=series, metrics=metrics, profile=profile, quality_valid=not issues,
                 limits_configured=all(x is not None for x in limits), notes=issues,
-                outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'),
-                fit='同一工件零点；去程按原始霍尔位置分档取磁栅减霍尔的中位数，回程独立验证')
+                outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'))

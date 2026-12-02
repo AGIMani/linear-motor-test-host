@@ -180,12 +180,16 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
             return []
         ref = references[0]
         model = _read_pass(ref['folder'], ref)
-        if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('firmware_coefficients'))):
+        if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('host_adc_path') or result.get('firmware_coefficients'))):
             model = result
-        if model.get('position_lut'):
-            from prod_position_lut import measured_pairs, series_for, valid_table
-            table = model['position_lut']
-            if not valid_table(table) or (sweep and table != result.get('position_lut')): return []
+        if model.get('position_lut') or model.get('host_adc_path'):
+            from prod_position_lut import measured_pairs, position_series, series_for, valid_table
+            from prod_hall_adc_path import position_from_adc, valid_path
+            host = 'host_adc_path' in model
+            key = 'host_adc_path' if host else 'position_lut'
+            table = model[key]
+            if not (valid_path(table) if host else valid_table(table)) or (sweep and table != result.get(key)):
+                return []
             limit = float((result.get('recipe') or {}).get('settings',{}).get(
                 'passive_current_limit_counts', PRODUCTION_DEFAULTS['passive_current_limit_counts']))
             reference_meta = read(ref['folder']/'原始数据'/'config.json')
@@ -200,8 +204,14 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
                     if (_context(meta) != _context(reference_meta) or cfg.get('position_datum') != table['datum']
                             or cfg.get('position_zero_rad') != table['zero_rad']):
                         raise ValueError('该档的板端零点或磁栅坐标不同')
-                    pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False))
-                    series, metrics = series_for(pairs, table)
+                    adc = [] if host else None
+                    pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False), adc=adc)
+                    if host:
+                        if len(adc) != len(pairs):
+                            raise ValueError('该档缺少同步的双通道 ADC')
+                        series, metrics = position_series(pairs, position_from_adc(table, adc))
+                    else:
+                        series, metrics = series_for(pairs, table)
                     if run is ref and series['corrected_mm'] != model['series']['corrected_mm']:
                         raise ValueError('标定档原始帧未复现已保存的位置表曲线')
                     series['fit_mask'] = [True]*len(pairs)

@@ -479,6 +479,7 @@ class Workpiece:
                                 pass
                     if task == 'hall' and result.get('force'):
                         from prod_workflow import spatial_hall_result
+                        result = recover_folded_hall(task_folder, result, obj.recipe_for(task), obj.simulate)
                         upgraded = spatial_hall_result(result, task_folder)
                         if upgraded is not result:
                             force = upgraded['force']
@@ -858,7 +859,11 @@ class Workpiece:
                             _upgrade_hall_speed_plot(hall_folder, result, info['simulated'], comparison_runs, position_runs)
                         except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as exc:
                             parts.append('<p class="muted">多速度测量曲线更新失败：'+escape(str(exc))+'</p>')
-                parts.append('<p>'+(link(f'{hall_name}/位置补偿表.csv','0.1 mm 位置补偿表') if result.get('position_lut') else link(f'{hall_name}/六参数.csv','六参数表'))+
+                from prod_calibration import hall_table_filename
+                table_name = hall_table_filename(result)
+                table_label = ('上位机双通道霍尔位置表' if result.get('host_adc_path') else
+                               '0.1 mm 位置补偿表' if result.get('position_lut') else '六参数表')
+                parts.append('<p>'+link(f'{hall_name}/{table_name}', table_label)+
                              link(f'{hall_name}/位置误差.csv','标定档位置误差表' if position_runs else '位置误差表')+
                              link(f'{hall_name}/霍尔ADC重要参数.csv','ADC重要参数')+
                              ('' if completed_dynamic else link(f'{hall_name}/测量曲线.png','霍尔位置误差曲线'))+
@@ -917,6 +922,8 @@ class Workpiece:
                     if position_runs or result.get('series'):
                         parts.append(_hall_position_image(result, position_runs=position_runs))
                 parts.append(hall_adc_parameter_html(result, raw_force_details=completed_dynamic))
+                if result.get('host_adc_path'):
+                    parts.append('<p>本件用去程建立双通道 Sin/Cos 位置表，回程独立验证。该表供上位机使用。</p>')
                 if result.get('position_lut'):
                     table = result['position_lut']
                     parts.append(f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {len(table['offset_um'])} 个位置节点。去程按磁栅减原始霍尔位置制表，回程独立验证。</p>")
@@ -1056,6 +1063,7 @@ def important_parameters(task, result, recipe=None):
     if task == 'hall':
         values = dict(hall_adc=hall_adc_parameter_summary(result))
         if result.get('position_lut'): values['position_lut'] = result['position_lut']
+        if result.get('host_adc_path'): values['host_adc_path'] = result['host_adc_path']
         if result.get('firmware_coefficients') is not None:
             values['firmware_coefficients'] = result['firmware_coefficients']
         if result.get('speed_sweep'):
@@ -1173,6 +1181,51 @@ def nine_point_html(result):
     return ''.join(html)
 
 
+def recover_folded_hall(folder, result, recipe, simulated):
+    """Reprocess an older completed scalar-fold failure from this workpiece's immutable samples."""
+    if (result.get('hall_fitted') is not False or result.get('speed_sweep')
+            or not any('回折' in note for note in result.get('notes', []))
+            or result.get('recipe') != recipe or result.get('simulated') is not simulated):
+        return result
+    from prod_workflow import combined_result, _with_hall_force
+    from prod_dynamic_sampling import read_analysis_force_rows
+    from prod_sequence import result_ready
+    from prod_hall_adc_path import TABLE_FILE
+    from tempfile import TemporaryDirectory
+    raw = Path(folder)/'原始数据'
+    try:
+        setup = json.loads((folder/'测试配置.json').read_text(encoding='utf-8-sig'))
+        meta = json.loads((raw/'config.json').read_text(encoding='utf-8-sig'))
+        cfg = meta['config']
+        if (setup['recipe'] != recipe or setup['simulated'] is not simulated
+                or meta['simulated'] is not simulated or cfg['can_motor_id'] != recipe['motor_id']
+                or cfg['start_mm'] != recipe['start_mm'] or cfg['end_mm'] != recipe['end_mm']):
+            return result
+        rows = read_analysis_force_rows(raw/'force_points.csv')
+        fresh = combined_result(raw, recipe['settings'], rows, cfg['planned_points']//2, cfg['arrival_mm'])
+    except (OSError, ValueError, KeyError, TypeError, csv.Error):
+        return result
+    if not fresh.get('host_adc_path') or not fresh['sampling_coverage']['sufficient']:
+        return result
+    previous_force = result.get('force') or {}
+    source_hash = (fresh['force'].get('alignment') or {}).get('input_sha256')
+    if source_hash and (previous_force.get('alignment') or {}).get('input_sha256') == source_hash:
+        # Preserve the original numeric rows and operator alignment when the capture matches.
+        fresh = _with_hall_force(fresh, fresh['force'], previous_force, cfg['planned_points']//2, rows)
+    fresh.update(force_zero=setup.get('force_zero'), recipe=recipe, simulated=simulated, task='hall')
+    # Publish the result JSON last. An interrupted recovery is retried from the original raw files.
+    with TemporaryDirectory(dir=folder) as temporary:
+        stage = Path(temporary)
+        export_measurement(stage, 'hall', fresh, recipe, simulated)
+        ready, _ = result_ready('hall', fresh, stage)
+        if not ready:
+            return result
+        for name in (TABLE_FILE, '位置误差.csv', '霍尔两路原始ADC.csv', '霍尔ADC重要参数.json',
+                     '霍尔ADC重要参数.csv', '测量曲线.svg', '测量曲线.png', '结果.json'):
+            (stage/name).replace(folder/name)
+    return fresh
+
+
 def export_measurement(folder, task, result, recipe, simulated):
     folder = Path(folder)
     if task=='hall' and result.get('firmware_coefficients'):
@@ -1190,6 +1243,12 @@ def export_measurement(folder, task, result, recipe, simulated):
         csv_rows(folder/'位置补偿表.csv', [dict(节点=i, 霍尔原始位置mm=(table['first_index']+i)/10,
             补偿量um=q, 对应磁栅位置mm=(table['first_index']+i)/10+q/1000, 去程实测帧数=n)
             for i,(q,n) in enumerate(zip(table['offset_um'], table['outbound_counts']))])
+    if task == 'hall' and result.get('host_adc_path'):
+        from prod_hall_adc_path import TABLE_FILE
+        path = result['host_adc_path']
+        csv_rows(folder/TABLE_FILE, [dict(磁栅位置mm=x, Sin原始counts=adc[0], Cos原始counts=adc[1], 去程实测帧数=n)
+                for x, adc, n in zip(path['position_mm'], path['adc'], path['outbound_counts'])])
+    if task == 'hall' and (result.get('position_lut') or result.get('host_adc_path')):
         s = result['series']
         csv_rows(folder/'位置误差.csv', [dict(方向=d, 霍尔帧序号=seq, 霍尔时标s=t, 原始霍尔mm=x,
             磁栅真值mm=y, 磁栅减霍尔mm=y-x, 修正后mm=z, 修正前误差mm=x-y, 修正后误差mm=z-y)
@@ -1775,6 +1834,8 @@ def plot_result(folder, task, result, simulated=False, *, comparison_runs=None, 
         route_note = (' · 端点起测' if start_endpoint(result)=='end' else ' · 零点起测') if KEY in result else ''
         if result.get('sampling_coverage', {}).get('sufficient') is False:
             issue = ' · 采样数据不足，请重测'
+        elif result.get('host_adc_path'):
+            issue = ' · 上位机双通道位置标定'
         elif result.get('hall_missing_count'):
             issue = f" · 霍尔缺 {result['hall_missing_count']} 点，仅按真实有效点拟合"
         issue = route_note+issue

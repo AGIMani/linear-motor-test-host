@@ -17,7 +17,7 @@ APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP/'tools')]
 from hcanbus_fd import CanMessage, CanTransmitError
 from bench_rs485 import Reading
-from bench_stepper import Mechanics, StepperReading
+from bench_stepper import Mechanics, MotionNotStopped, StepperReading
 from prod_protocol import MotorCtrlClient
 from prod_vector_scan import capture_vectors, vector_scan_config, VectorStopUnconfirmed
 
@@ -284,6 +284,75 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len(moves), 16)
         arrival = result['arrivals'][0]
         self.assertEqual(arrival['motor_end_pulse'], arrival['motor_target_pulse'])
+
+    def test_transient_speed_at_return_dispatch_requalifies_before_one_move(self):
+        original_move, original_fresh = Service.move_pulses, Service.fresh
+        refused = {}
+        issued = {}
+
+        def fresh(service):
+            original_fresh(service)
+            leg = len(service.moves) + 1
+            if leg in refused and service.clock.t < refused[leg] + .117:
+                hist = service.histories['stepper']
+                hist[-1] = replace(hist[-1], speed_rps=.12)
+
+        def move(service, *args, **kwargs):
+            leg = len(service.moves) + 1
+            if leg in (2, 16) and leg not in refused:
+                refused[leg] = service.clock.t
+                raise MotionNotStopped('未写入任何寄存器')
+            if leg in refused:
+                issued[leg] = service.clock.t
+            return original_move(service, *args, **kwargs)
+
+        with patch.object(Service, 'move_pulses', move), patch.object(Service, 'fresh', fresh):
+            error, _, moves, result = self.capture()
+        self.assertIsNone(error, error)
+        self.assertEqual(result['complete_scans'], list(range(1, 17)))
+        self.assertEqual(len(moves), 16)
+        self.assertEqual(set(issued), {2, 16})
+        for leg in issued:
+            self.assertGreaterEqual(issued[leg] - refused[leg], .117 + .12 - 1e-8)
+
+    def test_unconfirmed_stop_drift_and_cancel_leave_return_unissued(self):
+        original_move = Service.move_pulses
+        for issue, message in (('persistent', '停稳'), ('drift', '停稳'), ('cancel', '停止')):
+            with self.subTest(issue=issue):
+                refused = []
+
+                def move(service, *args, **kwargs):
+                    if len(service.moves) == 1:
+                        refused.append(service.clock.t)
+                        if issue == 'drift':
+                            service.x -= .4
+                        if issue == 'cancel':
+                            service.clock.cancel_at = service.clock.t + .04
+                        raise MotionNotStopped('未发送位移')
+                    return original_move(service, *args, **kwargs)
+
+                with patch.object(Service, 'move_pulses', move):
+                    error, _, moves, result = self.capture()
+                self.assertIn(message, str(error))
+                self.assertTrue(refused)
+                self.assertLessEqual(refused[-1] - refused[0], 5.01)
+                self.assertEqual(len(moves), 1)
+                self.assertTrue(result['shutdown_confirmed'] and result['stop_confirmed'])
+
+    def test_uncertain_move_write_is_never_reissued(self):
+        original_move = Service.move_pulses
+
+        def move(service, *args, **kwargs):
+            value = original_move(service, *args, **kwargs)
+            if len(service.moves) == 2:
+                raise RuntimeError('启动写入应答超时')
+            return value
+
+        with patch.object(Service, 'move_pulses', move):
+            error, _, moves, result = self.capture()
+        self.assertIn('启动写入应答超时', str(error))
+        self.assertEqual(len(moves), 2)
+        self.assertTrue(result['shutdown_confirmed'] and result['stop_confirmed'])
 
     def test_ruler_still_controls_a_bounded_endpoint_correction(self):
         error, _, moves, result = self.capture_endpoint_feedback(-16271, 1, -1, -1, ruler_offset=-.15)

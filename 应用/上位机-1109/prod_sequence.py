@@ -291,10 +291,20 @@ def result_ready(task, result, folder):
                 verify_exports(folder, result)
             except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                 return False, '三档往返结果不完整：'+str(exc)
+        if result.get('hall_fitted') is False:
+            detail = result.get('hall_fit_error') or next((note for note in result.get('notes', [])
+                if isinstance(note, str) and note.startswith('霍尔位置标定失败')), '')
+            if detail:
+                return False, detail
         if result.get('sampling_coverage', {}).get('sufficient') is False:
             return False, '连续采样数据不足，请降低速度后重新测量齿槽力/摩擦力与霍尔'
         coefficients = result.get('firmware_coefficients') or {}
-        if 'position_lut' in result:
+        if 'host_adc_path' in result:
+            from prod_hall_adc_path import verified_result
+            if (result.get('sampling_coverage', {}).get('sufficient') is not True
+                    or result.get('hall_fitted') is not True or not verified_result(result)):
+                return False, '上位机双通道位置表或独立回程验证不完整'
+        elif 'position_lut' in result:
             from prod_position_lut import valid_table
             if result.get('hall_fitted') is not True or not valid_table(result['position_lut']):
                 return False, '霍尔 0.1 mm 位置表尚未完成'
@@ -313,7 +323,8 @@ def result_ready(task, result, folder):
                                                       'cogging_force_N', 'friction_force_N'))
                 for pair in pairs):
             return False, '齿槽力或摩擦力尚未生成有效曲线数据'
-        files += [('位置补偿表.csv' if result.get('position_lut') else '六参数.csv'), '位置误差.csv', '霍尔两路原始ADC.csv']
+        from prod_calibration import hall_table_filename
+        files += [hall_table_filename(result), '位置误差.csv', '霍尔两路原始ADC.csv']
     else:
         positions = result.get('positions')
         if not isinstance(positions, (list, tuple)) or len(positions) != 8:

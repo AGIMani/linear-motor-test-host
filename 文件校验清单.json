@@ -13,8 +13,8 @@
       "sha256": "ef104442f4440835a5c83ad690148411f037891ed0c791870303c1afe8cf8791"
     },
     "README.md": {
-      "bytes": 6974,
-      "sha256": "411bcf81365d8163f1fe1b5e6f2077111a38313c2ea7cc7a50f8fa4907c87f58"
+      "bytes": 9548,
+      "sha256": "be84e01f4eb08a8695bb75237fa21606f0041de480a2da3176124fb43810e6f3"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
@@ -14161,16 +14161,16 @@
       "sha256": "e87d8b04e0c04d4857faadfd8f44fe450e02f3c555f8620af6bf247edac775a7"
     },
     "应用/上位机-1109/prod_app.py": {
-      "bytes": 223966,
-      "sha256": "5016012720b8fc3e32442af643bff73e19878f8278b122a8740cd7782fc369bc"
+      "bytes": 224175,
+      "sha256": "03b38f9bc7415c3541c825a6fc7bbf7c434956d173041fee91d4738deea23b34"
     },
     "应用/上位机-1109/prod_auto_zero.py": {
       "bytes": 7128,
       "sha256": "90c52c4bfa77e53995a9b37feeda1b4f9177aad456ce1132c5a301bb21c3df84"
     },
     "应用/上位机-1109/prod_calibration.py": {
-      "bytes": 28684,
-      "sha256": "006df7c39e5e2ee3d89d0b7b7b0b0745798d3986f87110a1860761539ff9fcf3"
+      "bytes": 29564,
+      "sha256": "e8e964c39ff598960b29adfa8bfcf1ae0ea9989de85e3369a1603f01710c8f76"
     },
     "应用/上位机-1109/prod_chart.py": {
       "bytes": 10020,
@@ -14189,8 +14189,8 @@
       "sha256": "41f86ea96cb69c66738b91a0e46ebdff29961f2d85dcc52b861e16179ab2a0c4"
     },
     "应用/上位机-1109/prod_continue.py": {
-      "bytes": 24095,
-      "sha256": "7a66b39b719da485322e46efab13009d1046ab458fac07833fef740e16496215"
+      "bytes": 24106,
+      "sha256": "a6d8f6e6fcddfc87cdd93905e11daf26bc3003d43474e5e4296bd3ec83b01fe7"
     },
     "应用/上位机-1109/prod_devices.py": {
       "bytes": 56731,
@@ -14213,8 +14213,8 @@
       "sha256": "dd5c309d285833e0b9140f772c9d59d1649a7fc27e5a78debfc8aa06bc5b0fbd"
     },
     "应用/上位机-1109/prod_dynamic_sampling.py": {
-      "bytes": 8622,
-      "sha256": "1228ee3c3c3eebb2b1879fdc0fbf24dae6bd30bacb642442bac9a79b29e63e32"
+      "bytes": 8584,
+      "sha256": "d1077decbfb770bf12b79b79c51a96139a0002506ca7abfc32f92f9583127586"
     },
     "应用/上位机-1109/prod_dynamic_speed.py": {
       "bytes": 4329,
@@ -14253,8 +14253,12 @@
       "sha256": "3a450763382f57aa3d06ea92217feb54cee4e7220d7b9ae05f78cfb57735a775"
     },
     "应用/上位机-1109/prod_force_sweep.py": {
-      "bytes": 10946,
-      "sha256": "48b8d951519cbe8d247980341034f58e631d9a5dcb470132635a81dfc2c3929f"
+      "bytes": 11050,
+      "sha256": "415173e4a69f2835501e656869e77134553c53edc124d00e521e2d088b50abae"
+    },
+    "应用/上位机-1109/prod_hall_adc_path.py": {
+      "bytes": 6780,
+      "sha256": "03f6dd251513948e8b8c3ff57cc512dd6ae9b51451b545521a53447a56b4d018"
     },
     "应用/上位机-1109/prod_hall_preview.py": {
       "bytes": 7833,
@@ -14265,8 +14269,8 @@
       "sha256": "49e8576f16fae3476f8857ee527b8b07e198a1010ea41fc9040f1f8dc1838768"
     },
     "应用/上位机-1109/prod_hall_speed_errors.py": {
-      "bytes": 13467,
-      "sha256": "ddf66ec9fe8f651f7ee0a39009518349e6fa607617b95b9a04ac0be397a5365a"
+      "bytes": 14096,
+      "sha256": "377a4f4f127ec5a5efb38e96c5fa76fa7bbc58ef6d051e9138c445bead46d744"
     },
     "应用/上位机-1109/prod_history.py": {
       "bytes": 10258,
@@ -14297,8 +14301,8 @@
       "sha256": "cedd650bc1fc80bddbe7c210a3f7a487f54e11d05557187a7e2fcb0760674f7d"
     },
     "应用/上位机-1109/prod_position_lut.py": {
-      "bytes": 9225,
-      "sha256": "39d7b64a229fcfec678b613a794e3ac18fdf2775fffba796edc4827ffcfc9c75"
+      "bytes": 11117,
+      "sha256": "53721fa4570d68a84d7311ac8791c8c047e74a618b92e522ef944509f00e8ee0"
     },
     "应用/上位机-1109/prod_position_protocol.py": {
       "bytes": 6440,
@@ -14317,8 +14321,8 @@
       "sha256": "355a480a4e5fce594ce99524bc4b5a94c1ea8a96cde992e4e3210639a1bb60f3"
     },
     "应用/上位机-1109/prod_report.py": {
-      "bytes": 110609,
-      "sha256": "b70cc09991f91206a4d8cbb6d228c90bca783ed8a3491cbeb50f7bb3afeaa559"
+      "bytes": 114545,
+      "sha256": "47dd77b0ef0dff8a7cb6dd088a08b2cd23f3ae71f2e96075e7450f0b9b638366"
     },
     "应用/上位机-1109/prod_report_force_alignment.html": {
       "bytes": 4916,
@@ -14349,8 +14353,8 @@
       "sha256": "231f95c9452e6db8f03bb770f8d5d2d01c071723fcf9e43b3b4acf5a16d17c1a"
     },
     "应用/上位机-1109/prod_sequence.py": {
-      "bytes": 17263,
-      "sha256": "bcac9b9722db2b44bf24d32907c597108eeac475c619ef542e4dddb345d70fee"
+      "bytes": 17951,
+      "sha256": "f8ceeb9c11189277a7ae8b8dfded1ea3191814998687cf8c163af2611150708a"
     },
     "应用/上位机-1109/prod_sequence_ui.py": {
       "bytes": 108954,
@@ -14397,8 +14401,8 @@
       "sha256": "49620189dc4096dd702757edbeda1ca2c241c01a78c851d053250cb4ab8c938b"
     },
     "应用/上位机-1109/prod_workflow.py": {
-      "bytes": 55800,
-      "sha256": "53f5aa2d802bde64580fcf9a1f0ed0ceccd3d19ebac85effe5283edb8c6fea88"
+      "bytes": 56920,
+      "sha256": "027e39543670af94a0b04dc84931c8ee199a9cc262f6ac5262888c0bc87a3fbb"
     },
     "应用/上位机-1109/requirements.txt": {
       "bytes": 42,
@@ -14511,6 +14515,10 @@
     "应用/上位机-1109/tests/test_force_zero.py": {
       "bytes": 18065,
       "sha256": "65fc1ed55bb6b8e297ce4488eb014d6cb91d6f3ddf1e17265d65e16a25f6face"
+    },
+    "应用/上位机-1109/tests/test_hall_adc_path.py": {
+      "bytes": 3556,
+      "sha256": "e87f89fdef987cbfc60568244113dad32fcdf248fc150eb10aa14824097d2bd3"
     },
     "应用/上位机-1109/tests/test_hall_preview.py": {
       "bytes": 13326,
@@ -14657,8 +14665,8 @@
       "sha256": "c0900c3b0d56d2f3989b5981e8b1072631a330d63ff15c580462174117bd44c4"
     },
     "应用/上位机-1109/tests/test_vector_scan_transport.py": {
-      "bytes": 29672,
-      "sha256": "b67541dcee0a8c681fe0631e9e3bae470b17bbb2676e20a2b587a27d695b5835"
+      "bytes": 32955,
+      "sha256": "83b7b3cfefb1765570e626c06f43bbb3d34c2de1dccc2fb8928db8e460b07aa9"
     },
     "应用/上位机-1109/tests/verify_force_sweep_flow.py": {
       "bytes": 9220,
@@ -14685,8 +14693,8 @@
       "sha256": "9a75fb0d30fdecb8ca929f9a6efe5dd04ddf43b2c4f429fd38580ed7ac47ec83"
     },
     "应用/上位机-1109/tools/bench_force_angle.py": {
-      "bytes": 43715,
-      "sha256": "2243c9eea4464c38c39d0752e61466eeeb6ee89b69e5b853c3565c80520f8c4d"
+      "bytes": 45301,
+      "sha256": "19a554aaff8e6f84062e259fda8554cb93fd65d6356c6ef85ea6823d92ac3537"
     },
     "应用/上位机-1109/tools/bench_force_angle_math.py": {
       "bytes": 22424,

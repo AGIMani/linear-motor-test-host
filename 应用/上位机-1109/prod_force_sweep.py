@@ -94,7 +94,7 @@ def describe_pass(folder, speed, result):
             or cover['valid_pairs'] / cover['pair_denominator'] < minimum):
         raise ValueError(f"力采样不足：去程 {counts['outbound']}/{planned}、回程 {counts['return']}/{planned}、有效配对 {cover['valid_pairs']}/{cover['pair_denominator']}")
     if speed == REFERENCE and (not cover['sufficient'] or result.get('hall_fitted') is not True):
-        raise ValueError('1 mm/s 档霍尔采样或位置标定不完整')
+        raise ValueError(result.get('hall_fit_error') or '1 mm/s 档霍尔采样或位置标定不完整')
     force = result['force']
     context = dict(start=cfg['start_mm'], end=cfg['end_mm'], endpoint=start_endpoint(cfg),
         origin=raw.get('origin') or [cfg.get('scale_reference_mm'), cfg.get('coordinate_sign')],
@@ -185,7 +185,8 @@ def verify_exports(folder, result):
                 or not (capture/'force_points.csv').stat().st_size):
             raise ValueError('缺少本档往返采集记录：'+str(item['requested_mm_s'])+' mm/s')
     ref = read(pass_folder(root, REFERENCE)/PASS)['result']
-    if (ref.get('position_lut') != result.get('position_lut') or
+    if (ref.get('host_adc_path') != result.get('host_adc_path') or
+            ref.get('position_lut') != result.get('position_lut') or
             ref.get('firmware_coefficients') != result.get('firmware_coefficients')):
         raise ValueError('报告位置补偿与 1 mm/s 档原始拟合不一致')
     for relative in (RELATIVE_PNG, ROUNDTRIP_RELATIVE_PNG):

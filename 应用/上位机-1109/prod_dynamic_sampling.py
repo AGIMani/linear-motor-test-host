@@ -160,7 +160,7 @@ def coverage(force_rows, expected, force_result, hall_result):
         hall_count = saved_count if saved_count is not None else len(hall_result.get('series', {}).get('position_mm', []))
     okay = (expected > 0 and all(v/expected >= MIN_COVERAGE for v in by_leg.values())
             and pairs/pair_denominator >= MIN_COVERAGE
-            and hall_count/max(1, planned) >= MIN_COVERAGE and hall_result.get('hall_fitted') is True)
+            and MIN_COVERAGE <= hall_count/max(1, planned) <= 1)
     return dict(sufficient=okay, minimum_fraction=MIN_COVERAGE, planned_per_leg=expected,
                 force_valid_per_leg=by_leg, valid_pairs=pairs, pair_denominator=pair_denominator,
                 hall_recorded=hall_count, hall_planned=planned)

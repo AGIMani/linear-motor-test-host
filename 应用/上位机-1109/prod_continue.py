@@ -231,7 +231,8 @@ def _completed(session, task, record, recipe, simulated):
         ready, reason = result_ready(task, result, folder)
         if not ready:
             raise ValueError(reason)
-        names = ([('位置补偿表.csv' if result.get('position_lut') else '六参数.csv'), '位置误差.csv', '霍尔两路原始ADC.csv'] if task == 'hall' else
+        from prod_calibration import hall_table_filename
+        names = ([hall_table_filename(result), '位置误差.csv', '霍尔两路原始ADC.csv'] if task == 'hall' else
                  ['八位置推力系数.csv', '八位置电流档位.csv']+[f'位置{i}/曲线.png' for i in range(1, 9)])
         for name in names+['测量曲线.png', '测量曲线.svg']:
             _path(folder, name)
