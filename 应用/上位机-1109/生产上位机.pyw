@@ -39,5 +39,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception:
-        _show_error(traceback.format_exc())
+        if '--界面自检' in sys.argv[1:] and sys.stderr is not None:
+            traceback.print_exc()
+        else:
+            _show_error(traceback.format_exc())
         sys.exit(1)

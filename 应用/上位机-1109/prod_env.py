@@ -4,7 +4,7 @@ import sys
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / '生产配置.json'
 RESULT_DIR = APP_DIR.parents[1] / '结果'
-REQUIRED_MODULES = ('bench_stepper.py', 'bench_force_static.py', 'bench_rated_thrust.py',
+REQUIRED_MODULES = ('bench_stepper.py', 'bench_telemetry.py', 'bench_force_static.py', 'bench_rated_thrust.py',
                     'bench_hall_steps.py', 'bench_hall_position.py', 'bench_phase_pwm.py',
                     'bench_phase_hall.py', 'bench_phase_hall_fit.py', 'bench_phase_hall_plot.py',
                     'bench_phase_hall_positions.py', 'bench_hall_flash.py', 'bench_elec_scale.py',

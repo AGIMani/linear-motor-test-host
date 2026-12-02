@@ -53,6 +53,14 @@ def main():
     for entry in sys.path:
         if entry:require(Path(entry).resolve().is_relative_to(ROOT), '发现包外Python搜索路径：'+entry)
     print('通过：独立64位Python，搜索路径均在便携包内', flush=True)
+    # A fresh process must resolve imports exactly as it does when the BAT starts the GUI.
+    startup = subprocess.run(
+        [sys.executable, '-B', '-X', 'utf8', str(APP/'生产上位机.pyw'), '--界面自检'],
+        cwd=ROOT, capture_output=True, encoding='utf-8', timeout=60,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    require(startup.returncode == 0, '生产上位机入口启动失败\n' + startup.stderr)
+    print('通过：独立进程从正式入口启动并构建界面', flush=True)
     for name in ('tkinter', 'serial', 'numpy', 'matplotlib', 'PIL', 'contourpy', 'cycler',
                  'fontTools', 'kiwisolver', 'packaging', 'pyparsing', 'dateutil', 'six'):
         module = importlib.import_module(name)

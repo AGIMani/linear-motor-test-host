@@ -13,8 +13,8 @@
       "sha256": "ef104442f4440835a5c83ad690148411f037891ed0c791870303c1afe8cf8791"
     },
     "README.md": {
-      "bytes": 6634,
-      "sha256": "87336bc781015bd18ca068607455008eefc6c046e4e7e3e3132fcebd8bf4d927"
+      "bytes": 6974,
+      "sha256": "411bcf81365d8163f1fe1b5e6f2077111a38313c2ea7cc7a50f8fa4907c87f58"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
@@ -14229,8 +14229,8 @@
       "sha256": "292c46a3870886ff261403feab9c7a9138a553febcb738c0af4b3a89cd21ab5a"
     },
     "应用/上位机-1109/prod_env.py": {
-      "bytes": 1475,
-      "sha256": "1435d47d430a262fad473082b11a7bf496ca67a82aa74a5be99b00895bd4d816"
+      "bytes": 1497,
+      "sha256": "83eb255cb9a6b60441f82771a752de98f5828b6a0df6f89f65ad3dadff05455c"
     },
     "应用/上位机-1109/prod_firmware.py": {
       "bytes": 14921,
@@ -14297,8 +14297,8 @@
       "sha256": "cedd650bc1fc80bddbe7c210a3f7a487f54e11d05557187a7e2fcb0760674f7d"
     },
     "应用/上位机-1109/prod_position_lut.py": {
-      "bytes": 9138,
-      "sha256": "42575657f33e58d521f3f24dcff35bdf71e085b3dad4ebd2770befae0bec4118"
+      "bytes": 9225,
+      "sha256": "39d7b64a229fcfec678b613a794e3ac18fdf2775fffba796edc4827ffcfc9c75"
     },
     "应用/上位机-1109/prod_position_protocol.py": {
       "bytes": 6440,
@@ -14817,8 +14817,8 @@
       "sha256": "8974a75fe64a5a5a17f545030fc73774732964ab1e23f21c6138f193232e217e"
     },
     "应用/上位机-1109/生产上位机.pyw": {
-      "bytes": 1265,
-      "sha256": "02b865c37634abcc0eb39bc3de73c617a85da123938d6d77a53bffb04e90c70b"
+      "bytes": 1389,
+      "sha256": "f304a1e90e0f23dbfd834b78b6924932f55758f65d1a909a1fd88bfdd03004d2"
     },
     "应用/上位机-1109/生产配置.json": {
       "bytes": 5695,
@@ -14933,8 +14933,8 @@
       "sha256": "1bd506fa7d4e9da1d9ff5923a9e999be1c93efc09e736a45eefe5907338e1db1"
     },
     "环境检查.py": {
-      "bytes": 6616,
-      "sha256": "e6bc0982c4cdc936e4124ab6ca41504007988d58e4ab4590c556c5d1771c6609"
+      "bytes": 7150,
+      "sha256": "8bace86fa48e7b6b3ef852642a49a753e68a03019fb80c6b8d817a46dfe21968"
     },
     "驱动/CH340_CH341/CH341PORTSA64.DLL": {
       "bytes": 83344,

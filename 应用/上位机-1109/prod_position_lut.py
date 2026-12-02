@@ -10,7 +10,6 @@ import zlib
 import numpy as np
 
 from prod_calibration import stats
-from bench_telemetry import passive_current_complete
 
 STEP = 0.1
 MAX_POINTS = 801
@@ -50,6 +49,9 @@ def _rows(path):
 
 
 def _pair_segment(folder, cfg, direction, start, end, current_limit):
+    # ProductionApp selects the configured bench tools before measurements start.
+    from bench_telemetry import passive_current_complete
+
     scales = []
     for row in _rows(folder/'raw_scale.csv'):
         if row.get('accepted', '').lower() == 'false' or row.get('filter_state', '') not in ('', 'accepted', 'unchecked'):
