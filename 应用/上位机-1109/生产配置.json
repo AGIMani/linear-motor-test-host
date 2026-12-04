@@ -5,7 +5,7 @@
     "devices": [
       {
         "role": "stepper",
-        "port": "COM8",
+        "port": "COM6",
         "baud": 19200,
         "address": 1,
         "period_s": 0.01,
@@ -18,7 +18,7 @@
       },
       {
         "role": "scale",
-        "port": "COM7",
+        "port": "COM4",
         "baud": 19200,
         "address": 2,
         "period_s": 0.01,
@@ -31,7 +31,7 @@
       },
       {
         "role": "force",
-        "port": "COM9",
+        "port": "COM5",
         "baud": 19200,
         "address": 3,
         "period_s": 0.01,
@@ -63,7 +63,7 @@
   },
   "can": {
     "channel": "0",
-    "motor_id": 3,
+    "motor_id": 2,
     "connect_timeout_s": 3
   },
   "force_test": {
@@ -134,13 +134,13 @@
     "hall_validation_max_mm": null,
     "hall_step_mm": 0.3,
     "small_auto_zero_reference_by_motor": {
-      "1": 16321.0,
+      "1": 16320.5,
       "2": 16147.0,
-      "4": 16322.0
+      "4": 1505.0
     },
     "large_auto_zero_reference_by_motor": {
-      "3": 1291.0,
-      "6": 1291.0
+      "3": 16149.5,
+      "6": 16149.5
     },
     "small_thrust_iq_levels_A": [
       0,
@@ -150,18 +150,10 @@
       2
     ],
     "auto_zero_reference_requires_confirmation": true,
-    "auto_zero_confirmed_nodes": [
-      "large:3",
-      "medium:2",
-      "small:2",
-      "large:6",
-      "medium:5",
-      "small:4",
-      "small:1"
-    ],
+    "auto_zero_confirmed_nodes": [],
     "medium_auto_zero_reference_by_motor": {
-      "2": 1505.4,
-      "5": 1501.2
+      "2": 15906.0,
+      "5": 15905.36
     },
     "hall_acquisition_mode": "continuous_position_trigger",
     "dynamic_force_speed_mm_s": 1.0,

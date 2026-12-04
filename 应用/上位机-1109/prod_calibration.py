@@ -29,6 +29,46 @@ def _profile_value(profile, key, default=None):
     return getattr(profile, key, default)
 
 
+def is_medium_hall_motor(*sizes):
+    # A medium and a small motor can share node 2. Use the recorded specification.
+    labels = [str(size).strip().lower() for size in sizes if size]
+    return bool(labels) and all(label in ('中电机', 'medium', 'medium motor') for label in labels)
+
+
+def medium_hall_result(result, recipe=None):
+    recipe = recipe or {}
+    recorded = result.get('recipe') or {}
+    return is_medium_hall_motor(_profile_value(result.get('profile'), 'motor_size'),
+                                recorded.get('profile'), recorded.get('motor_size'),
+                                recipe.get('profile'), recipe.get('motor_size'))
+
+
+def medium_hall_return_note(result, recipe=None):
+    if not medium_hall_result(result, recipe):
+        return ''
+    after = (result.get('metrics') or {}).get('return_validation', {}).get('after', {})
+    if not all(isinstance(after.get(k), (int, float)) and math.isfinite(after[k])
+               for k in ('rmse_mm', 'max_abs_mm')):
+        return ''
+    return (f"回程最大绝对误差 {after['max_abs_mm']:.4f} mm。"
+            "回程 RMSE 和最大绝对误差仅作记录，均不设门限。")
+
+
+def hall_return_limits(settings, *sizes, caps=None):
+    """Effective RMSE and maximum-error limits for the recorded motor."""
+    if is_medium_hall_motor(*sizes):
+        return [None, None]
+    configured = [settings.get('hall_validation_rmse_mm'), settings.get('hall_validation_max_mm')]
+    if caps is None:
+        return configured
+    limits = []
+    for value, maximum in zip(configured, caps, strict=True):
+        if value is not None and (not math.isfinite(float(value)) or float(value) <= 0):
+            raise ValueError('回程验收门限无效')
+        limits.append(min(float(value), maximum) if value is not None else maximum)
+    return limits
+
+
 def _allows_partial_cycle(profile):
     """Small/medium Hall nodes may only expose a partial usable cycle.
 
@@ -220,7 +260,7 @@ def hall_adc_series(points,samples, *, acquisition_mode=None):
     return result
 
 
-def fit_hall(matrix, truth, phases, directions, profile, settings):
+def fit_hall(matrix, truth, phases, directions, profile, settings, *, capture_sizes=()):
     if not isinstance(profile, dict):
         profile = {key: _profile_value(profile, key) for key in
                    ('motor_size', 'motor_id', 'sin_offset', 'cos_offset',
@@ -356,7 +396,8 @@ def fit_hall(matrix, truth, phases, directions, profile, settings):
                 "曲线仍保留全部原始数据")
     if np.min(derivative) <= 0:
         issues.append('位置映射出现回折，六参数不可用于标定')
-    thresholds = {'rmse_mm':settings.get('hall_validation_rmse_mm'), 'max_abs_mm':settings.get('hall_validation_max_mm')}
+    limits = hall_return_limits(settings, profile.get('motor_size'), *capture_sizes)
+    thresholds = dict(zip(('rmse_mm', 'max_abs_mm'), limits))
     for key, limit in thresholds.items():
         if limit is not None:
             if not math.isfinite(float(limit)) or float(limit) <= 0:
@@ -431,6 +472,9 @@ def analyze_capture(folder, task, settings):
     profile.setdefault('motor_id', capture_config.get('can_motor_id'))
     profile.setdefault('motor_size', capture_config.get('motor_size') or
                        capture_config.get('source_motor_size'))
+    capture_sizes = (capture_config.get('motor_size'), capture_config.get('source_motor_size'))
+    if not profile.get('motor_size') and is_medium_hall_motor(*capture_sizes):
+        profile['motor_size'] = '中电机'
     samples=read_csv(folder/'point_hall_samples.csv')
     if task != 'hall':
         raise ValueError('只支持霍尔位置标定')
@@ -448,7 +492,7 @@ def analyze_capture(folder, task, settings):
             matrix, truth, phases, directions = prepare_points(points, samples, profile,
                 float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
                 acquisition_mode=acquisition_mode)
-            result = fit_hall(matrix, truth, phases, directions, profile, settings)
+            result = fit_hall(matrix, truth, phases, directions, profile, settings, capture_sizes=capture_sizes)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         raise HallFitError(exc, capture) from exc
     result.update(capture)

@@ -5,6 +5,14 @@ import math
 from pathlib import Path
 
 
+WORKPIECE_ZERO_TOLERANCE_MM = 0.1
+
+
+def within_zero_tolerance(offset_mm):
+    """Compare a measured position difference in mm, including the encoder boundary."""
+    return math.isfinite(offset_mm) and abs(offset_mm) <= WORKPIECE_ZERO_TOLERANCE_MM + 1e-9
+
+
 def motion_origin(service, mechanics):
     if getattr(service, 'scale_mount', 'stepper') == 'mover':
         reference = service.position_reference_mm

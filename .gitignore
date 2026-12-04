@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 *.pyo
 *.log
+
+/应用/上位机-1109/连续采样能力.json

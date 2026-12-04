@@ -100,7 +100,12 @@ class Chart(tk.Canvas):
         x0, x1 = left, width - right
         y0, y1 = top, height - bottom
 
-        points = [(x, y) for item in self.series for x, y in item["points"]]
+        points = [
+            (x, y)
+            for item in self.series
+            for x, y in item["points"]
+            if x is not None and y is not None and math.isfinite(x) and math.isfinite(y)
+        ]
         if not points:
             self._draw_frame(x0, y0, x1, y1)
             self.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=self.empty_text,
@@ -167,26 +172,41 @@ class Chart(tk.Canvas):
                 continue
             colour = item.get("color", "#1878b9")
             style = item.get("style", "line")
-            ordered = sorted(points_list) if style == "line" else points_list
-            if style == "line" and len(ordered) > 1:
-                coords = []
-                for x, y in ordered:
-                    coords.extend((sx(x), sy(y)))
-                self.create_line(*coords, fill=colour, width=item.get("width", 2),
-                                 smooth=False, dash=item.get("dash"))
-            radius = item.get("radius", 3)
+            preserve_order = bool(item.get("preserve_order", False))
+            segments = []
+            current_seg = []
             for x, y in points_list:
-                cx, cy = sx(x), sy(y)
-                if radius <= 0:continue
-                marker = item.get('marker', 'o')
-                if marker == 'x':
-                    self.create_line(cx-radius, cy-radius, cx+radius, cy+radius, fill=colour, width=2)
-                    self.create_line(cx-radius, cy+radius, cx+radius, cy-radius, fill=colour, width=2)
+                if x is None or y is None or not (math.isfinite(x) and math.isfinite(y)):
+                    if current_seg:
+                        segments.append(current_seg)
+                        current_seg = []
                 else:
-                    draw = self.create_rectangle if marker == 's' else self.create_oval
-                    draw(cx-radius, cy-radius, cx+radius, cy+radius,
-                         fill='' if item.get('hollow') else colour,
-                         outline=colour if item.get('hollow') else '#ffffff', width=1)
+                    current_seg.append((x, y))
+            if current_seg:
+                segments.append(current_seg)
+            if style == "line":
+                for seg in segments:
+                    ordered = seg if preserve_order else sorted(seg)
+                    if len(ordered) > 1:
+                        coords = []
+                        for x, y in ordered:
+                            coords.extend((sx(x), sy(y)))
+                        self.create_line(*coords, fill=colour, width=item.get("width", 2),
+                                         smooth=False, dash=item.get("dash"))
+            radius = item.get("radius", 3)
+            for seg in segments:
+                for x, y in seg:
+                    cx, cy = sx(x), sy(y)
+                    if radius <= 0:continue
+                    marker = item.get('marker', 'o')
+                    if marker == 'x':
+                        self.create_line(cx-radius, cy-radius, cx+radius, cy+radius, fill=colour, width=2)
+                        self.create_line(cx-radius, cy+radius, cx+radius, cy-radius, fill=colour, width=2)
+                    else:
+                        draw = self.create_rectangle if marker == 's' else self.create_oval
+                        draw(cx-radius, cy-radius, cx+radius, cy+radius,
+                             fill='' if item.get('hollow') else colour,
+                             outline=colour if item.get('hollow') else '#ffffff', width=1)
 
         self._draw_frame(x0, y0, x1, y1)
         if self.include_zero and y_lo <= 0 <= y_hi:

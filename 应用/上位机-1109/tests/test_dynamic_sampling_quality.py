@@ -241,7 +241,7 @@ class FeedbackWindowTests(unittest.TestCase):
 
 
 class RealSpeedUITests(unittest.TestCase):
-    def test_real_ui_rejects_unqualified_speed_without_writing_config(self):
+    def test_real_ui_accepts_ten_mm_s_without_using_a_cached_sampling_limit(self):
         import test_sequence_power_consent as ui_fixture
         fixture = ui_fixture.SequencePowerConsentTests()
         fixture.setUp()
@@ -249,17 +249,19 @@ class RealSpeedUITests(unittest.TestCase):
         app = fixture.app
         original = copy.deepcopy(app.config_data)
         with patch.object(app, 'simulate', False), \
-             patch.object(app, '_force_sampling_maximum', return_value=3.18), \
+             patch('prod_dynamic_sampling.load_report', side_effect=AssertionError('unexpected cached limit')), \
              patch('prod_dynamic_speed_ui.save_config') as save:
             app.dynamic_speed_var.set('10')
-            self.assertIn('超出当前采样上限', app.dynamic_speed_preview.get())
-            self.assertIn('0.06～3.18', str(app.dynamic_speed_reference.cget('text')))
-            self.assertFalse(app.apply_dynamic_speed())
-            save.assert_not_called()
+            self.assertIn('待应用', app.dynamic_speed_preview.get())
+            app.dynamic_speed_apply.invoke()
+            self.assertEqual(app.recipe()['settings']['dynamic_force_speed_mm_s'], 10.)
+            self.assertIn('已应用 · 指令 10.02 mm/s', app.dynamic_speed_preview.get())
+            self.assertNotIn('采样上限', app.dynamic_speed_preview.get())
+            labels = [str(w.cget('text')) for w in app.dynamic_speed_row.winfo_children()
+                      if w.winfo_class() == 'TLabel']
+            self.assertFalse(any('可调范围' in label for label in labels))
+            original['production']['dynamic_force_speed_mm_s'] = 10.
             self.assertEqual(app.config_data, original)
-            app.dynamic_speed_var.set('3')
-            self.assertTrue(app.apply_dynamic_speed())
-            self.assertEqual(app.recipe()['settings']['dynamic_force_speed_mm_s'], 3.)
             save.assert_not_called()
 
     def test_incomplete_dynamic_result_cannot_advance_automatic_sequence(self):

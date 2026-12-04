@@ -1,7 +1,7 @@
 """Time-aligned moving force/scale/current samples for one fixed-vector leg."""
 import math
+from bisect import bisect_left
 
-from bench_elec_scale import current_components, unwrap_deg, vector_ccr
 from bench_force_sweep import bracket, pair_force
 
 MOTOR_VELOCITY_WINDOW_S = .35
@@ -82,6 +82,10 @@ def window_velocity(scales, t, segment, c):
 
 
 def pair_sample(force, scales, motors, pwm, segment, c, mechanics, *, can_gaps=()):
+    # Only fixed-vector acquisitions need PWM/current reconstruction.
+    from bench_elec_scale import current_components, unwrap_deg
+    from bench_force_angle_math import scan_vector_ccr
+
     offset = (c['scale_zero_absolute_mm']-c['scale_reference_mm'])*c['scale_coordinate_sign']
     motion_config = dict(c, start_mm=offset+c['start_mm'], end_mm=offset+c['end_mm'])
     row = pair_force(force, scales, motors, segment, motion_config, mechanics)
@@ -119,7 +123,7 @@ def pair_sample(force, scales, motors, pwm, segment, c, mechanics, *, can_gaps=(
             if last_good is not None and last_good < force.t and (verified is None or force.t < verified):
                 raise ValueError('CAN 通信中断期间缺少已核验的矢量电流')
         a, b, u = bracket(pwm, force.t, c['pair_gap_s'])
-        expected = vector_ccr(segment['command_deg'], c['pwm'])
+        expected = scan_vector_ccr(segment['command_deg'], c)
         limit = c['temperature_limit_C']
         for s in (a,b):
             if (s.ccr != expected or not s.active or s.off_mask or s.fault_flags
@@ -139,5 +143,8 @@ def pair_sample(force, scales, motors, pwm, segment, c, mechanics, *, can_gaps=(
                    temperature_C=max(a.temperature_C,b.temperature_C))
     except ValueError as exc:
         row['pwm_pair_error'] = str(exc)
+        i = bisect_left(pwm, force.t, key=lambda s: s.t)
+        if 0 < i < len(pwm):
+            row['pwm_gap_ms'] = 1000*(pwm[i].t-pwm[i-1].t)
     row['valid'] = row['valid_pair'] and row['cruise'] and row['pwm_valid_pair']
     return row

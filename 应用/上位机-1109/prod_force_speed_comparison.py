@@ -15,7 +15,7 @@ RELATIVE_PNG = '重要数据汇总/'+STEM+'.png'
 ROUNDTRIP_STEM = '去程力与回程力_多速度对比'
 ROUNDTRIP_RELATIVE_PNG = '重要数据汇总/'+ROUNDTRIP_STEM+'.png'
 ZERO_COLOR = '#d62728'
-PLOT_VERSION = 'force-speed-overview-v6-located'
+PLOT_VERSION = 'force-speed-overview-v7-contiguous-pairs'
 
 
 class CurvePalette(NamedTuple):
@@ -280,24 +280,29 @@ def speed_label(run):
             else f'{requested:g}→{actual:g} mm/s')
 
 
+def chart_pair_points(segments, field):
+    """Flatten measured runs with explicit gaps understood by the Tk chart."""
+    points = []
+    for segment in segments:
+        if points:
+            points.append((None, None))
+        points.extend((p['target_stroke_mm'], p[field]) for p in segment)
+    return points
+
+
 def line_series(runs):
     """Use one color per speed and solid/dashed lines for cogging/friction."""
+    from prod_force_alignment import display_force_segments
     result = []
     runs = list(runs)
     palettes = speed_palettes(run['requested_mm_s'] for run in runs)
     for run in runs:
         color = palettes[run['requested_mm_s']].force
+        segments = display_force_segments(run)
         for key, label, dash in (('cogging_force_N', '齿槽力', None),
                                  ('friction_force_N', '摩擦力', (6, 3))):
-            segments, points = [], []
-            for pair in sorted(run['pairs'], key=lambda p:p['target_stroke_mm']):
-                if pair.get('status') == '已配对':
-                    points.append((pair['target_stroke_mm'], pair[key]))
-                elif points:
-                    segments.append(points); points = []
-            if points:
-                segments.append(points)
-            for number, points in enumerate(segments):
+            for number, segment in enumerate(segments):
+                points = [(pair['target_stroke_mm'], pair[key]) for pair in segment]
                 suffix = '（原始参考）' if run.get('alignment', {}).get('status') == 'unreliable' else ''
                 result.append(dict(name=(speed_label(run)+suffix+' · '+label) if number == 0 else '',
                                    color=color, dash=dash, points=points, radius=2,

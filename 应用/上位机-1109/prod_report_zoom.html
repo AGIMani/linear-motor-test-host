@@ -122,7 +122,7 @@
     }
     function traceData(t) {
         return {...t, points:(t.points || []).map(p => Array.isArray(p)
-            ? {x:p[0],y:p[1],joined:p[2] !== false,label:p[3]} : p || {})};
+            ? {x:p[0],y:p[1],joined:p[2] !== false,label:p[3],labelOffset:p[4]} : p || {})};
     }
     function plotBounds(traces, xlim, ylim) {
         let left=Infinity, right=-Infinity, top=-Infinity, bottom=Infinity;
@@ -369,7 +369,7 @@
         }
         drawTrace(parent,t) {
             const g=svgNode(parent,"g",{"data-series":t.label}), [xmin,xmax]=this.x,[ymin,ymax]=this.y;
-            const strokes=[], markers=[];
+            const strokes=[], markers=[], labels=[];
             let prev=null,connected=false;
             const pen=p=>this.px(p.x).toFixed(3)+" "+this.py(p.y).toFixed(3);
             for (const p of t.points) {
@@ -380,15 +380,29 @@
                     strokes.push("L"+pen(p));
                     connected=true;
                 } else connected=false;
-                if (t.marker && p.x>=xmin && p.x<=xmax && p.y>=ymin && p.y<=ymax)
+                if (t.marker && p.x>=xmin && p.x<=xmax && p.y>=ymin && p.y<=ymax) {
                     markers.push("M"+pen(p)+(t.marker==="triangle"?"m0 -3l3 5h-6z":t.marker==="triangle-down"?"m0 3l3 -5h-6z":t.marker==="diamond"?"m0 -3l3 3l-3 3l-3 -3z":
                         "m-1.65 0a1.65 1.65 0 1 0 3.3 0a1.65 1.65 0 1 0 -3.3 0"));
+                    if (p.label && p.labelOffset) labels.push(p);
+                }
                 prev=p;
             }
             const color=t.color || "#24628b";
             svgNode(g,"path",{class:"zoom-line",d:strokes.join(" "),fill:"none",stroke:color,"stroke-width":1.7,
                 "stroke-dasharray":t.dashed?"7 4":"none","vector-effect":"non-scaling-stroke"});
             if (markers.length) svgNode(g,"path",{d:markers.join(" "),fill:color});
+            for (const p of labels) {
+                const [dx,dy]=p.labelOffset, x=this.px(p.x), y=this.py(p.y), a=this.area;
+                const textY=clamp(y-dy*4/3,a.top+8,a.bottom-8);
+                const note=svgNode(g,"text",{class:"zoom-point-label",y:textY,"dominant-baseline":"central",
+                    "font-size":12,fill:color,stroke:"white","stroke-width":2.5,"paint-order":"stroke"},p.label);
+                const width=note.getComputedTextLength();
+                const left=clamp(x+dx*4/3-(dx<0?width:0),a.left+2,a.right-width-2);
+                note.setAttribute("x",left);
+                const edge=x<left?left:Math.min(x,left+width);
+                const leader=svgNode(g,"line",{x1:x,y1:y,x2:edge,y2:textY,stroke:color,"stroke-width":.7});
+                g.insertBefore(leader,note);
+            }
         }
         setDomains(x,y) {
             this.x=interval(x[0],x[1],this.panel.xlim);

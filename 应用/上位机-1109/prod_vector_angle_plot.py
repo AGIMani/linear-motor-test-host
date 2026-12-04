@@ -112,6 +112,9 @@ def _capture_time(value):
 
 def make_angle_figure(result, *, config=None, workpiece=None, timestamp=None, simulated=False):
     config = config or result.get('scan_config') or {}
+    from prod_fixed_angle import KB_SWEEP_SCHEMA, SCHEMA, angle_figure
+    if result.get('calibration_schema') in (KB_SWEEP_SCHEMA, SCHEMA):
+        return angle_figure(result, simulated)
     context = result.get('angle_plot_context') or {}
     recipe = workpiece if isinstance(workpiece, dict) else {}
     motor = (workpiece if isinstance(workpiece, str) else recipe.get('motor_size')) or context.get('motor_size', '')
@@ -234,6 +237,8 @@ def make_angle_figure(result, *, config=None, workpiece=None, timestamp=None, si
 def save_angle_plot(folder, result, *, config=None, workpiece=None, timestamp=None, simulated=False):
     fig = make_angle_figure(result, config=config, workpiece=workpiece,
                             timestamp=timestamp, simulated=simulated)
+    from prod_fixed_angle import FIGURE, SCHEMA
+    name = FIGURE if result.get('calibration_schema') == SCHEMA else '电角度标定_磁栅'
     for extension in ('png','svg'):
-        fig.savefig(Path(folder)/('电角度标定_磁栅.'+extension), dpi=152, facecolor='white')
+        fig.savefig(Path(folder)/(name+'.'+extension), dpi=152, facecolor='white')
     fig.clear()

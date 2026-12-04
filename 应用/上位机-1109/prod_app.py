@@ -8,9 +8,11 @@ import os
 import queue
 import subprocess
 import sys
+import webbrowser
 import threading
 import time
-import webbrowser
+from prod_motion_origin import WORKPIECE_ZERO_TOLERANCE_MM, within_zero_tolerance
+from prod_timing import attempt_seconds, clock_text, prepare_timed_resume, saved_time
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -21,11 +23,13 @@ from prod_recipes import (PROFILES, TASKS, LEGACY_TASKS, THRUST_POSITION_COUNT,
                           production_config, auto_zero_reference,
                           make_recipe, validate_task, safe_name, thrust_iq_levels,
                           thrust_position_plan)
+from prod_fixed_angle import SCHEMA as FIXED_ANGLE, VECTOR_SCHEMAS
 from prod_devices import BenchLink, CanLink
 from prod_hall_setup import HallSetupPanel
 from prod_sequence_ui import SequencePanel, full_flow_recipe
+from prod_stage_flash import alignment_hall_table, check_hall_normalization, uses_scoped_alignment
 from prod_sequence import ORDER
-from prod_vector_scan import PWM_OFF_UNCONFIRMED, STEPPER_STOP_UNCONFIRMED, VECTOR_ANGLE_WAIT_S, vector_scan_config
+from prod_vector_scan import PWM_OFF_UNCONFIRMED, STEPPER_STOP_UNCONFIRMED, VECTOR_ANGLE_WAIT_S
 from prod_workflow import TestJob, RealMeasurements, SimMeasurements, refresh_hall_result
 from prod_report import Workpiece, category_names, save_json, hall_adc_parameter_summary, recipe_caption, quality_caption, force_alignment_caption
 from prod_analysis import fit_thrust, thrust_force_value, thrust_fit_available
@@ -35,9 +39,9 @@ from prod_chart import Chart
 from prod_phase_pwm_view import PhasePwmCurrentView
 from prod_scale_delta import ScaleDeltaTrail
 from prod_hall_preview import live_preview
-from prod_force_speed_comparison import speed_palette, hall_result_speed
 from prod_force_acceptance import REPORT_ANCHOR
 from prod_force_report_export import EXPORT_DIR, current_report, write_archived_force_report
+from prod_force_speed_comparison import speed_palette, hall_result_speed
 from prod_positioning import MoveJob, BenchPositioning, SimPositioning
 from prod_phase_hall import (PhaseHallJob, SimPhaseHallJob, phase_hall_defaults, phase_hall_positions,
                              PHASE_CCR_SCAN_STEP, PHASE_CURRENT_LIMIT_A, PHASE_POSITION_STABILITY_MM,
@@ -54,7 +58,6 @@ from prod_alignment_roundtrip import roundtrip_fit, roundtrip_series, export_rou
 
 BG, INK, MUTED, BLUE = '#eef3f8', '#23364d', '#63758b', '#126bb0'
 FONT = 'Microsoft YaHei UI'
-APP_VERSION = '1.2'
 CONFIRM_RED, CONFIRM_GREEN = '#c62828', '#198754'
 
 
@@ -150,7 +153,7 @@ class ConfirmCheckbutton(tk.Frame):
 class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
     def __init__(self, config=None, simulate=False, results=None):
         super().__init__()
-        self.title(f'生产测试上位机 {APP_VERSION}' + (' · 模拟模式' if simulate else ''))
+        self.title('生产测试上位机 1.3' + (' · 模拟模式' if simulate else ''))
         self.geometry('1360x900'); self.minsize(1100, 740)
         self.configure(bg=BG)
         self.config_data = copy.deepcopy(config or load_config()[0])
@@ -187,14 +190,14 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.lockables = []; self.pages = {}; self.views = {}; self.live_points = {}
         # Each experiment owns an independent stopwatch.  The timer is driven
         # by Tk's event loop so it never blocks acquisition workers.
-        self._stopwatch_started = {}
+        self._timed_jobs = {}
         self._stopwatch_after = {}
+        self._report_exports = set()
         self._measurement_view_generation = 0
         self._recipe_display_key = None
         self.saved_result_views = {}
         self._saved_results_generation = 0
         self._saved_results_after = None
-        self._report_exports = set()
         self._poll_exception_reported = False
         self._init_manual_force_alignment()
         self._init_sequence()
@@ -261,7 +264,6 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         body = ttk.Frame(self, padding=(16, 0, 16, 0)); body.pack(fill='both', expand=True)
         nav = ttk.Frame(body, width=205); nav.pack(side='left', fill='y', padx=(0, 16)); nav.pack_propagate(False)
         self.sidebar = nav
-        self._build_hall_setup(nav)
         # Keep the operator workflow in the same order as the physical test
         # sequence.  TASKS remains a data/report mapping, so changing the
         # navigation order does not alter result categories or their storage.
@@ -273,8 +275,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.nav_info = tk.StringVar(value='尚未建立工件记录')
         ttk.Label(nav, textvariable=self.nav_info, wraplength=195, style='Sub.TLabel',
                   font=(FONT, 10)).pack(fill='x', pady=(8, 6))
-        ttk.Label(nav, text='三项实验依次自动测量\n测试结束自动保存',
+        ttk.Label(nav, text='四项实验依次自动测量\n测试结束自动保存',
                   style='Sub.TLabel', font=(FONT, 10)).pack(anchor='w')
+        self._build_flash_sidebar(nav)
         self.container = ttk.Frame(body); self.container.pack(side='left', fill='both', expand=True)
         self.container.rowconfigure(0, weight=1); self.container.columnconfigure(0, weight=1)
         nav_task_order = ORDER
@@ -288,6 +291,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         for task in TASKS:
             if task == 'phase_hall':
                 self._build_phase_hall()
+            elif task == 'thrust_scan':
+                from prod_vector_view import build_thrust_scan_page
+                build_thrust_scan_page(self)
             elif task == 'elec_alignment':
                 self._build_elec_alignment()
             else:
@@ -315,7 +321,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         p.bind('<Configure>',lambda _:canvas.configure(scrollregion=canvas.bbox('all')))
         canvas.bind('<Configure>',lambda e:canvas.itemconfigure(item,width=e.width))
         self._label(p, '设备与工件', style='Title.TLabel')
-        self._label(p, '填写工件信息并确认装夹和行程后，可在“一键实验流程”连续完成三项测量。程序可自动连接设备并使用当前工件零点或本机型的内置零点。', style='Sub.TLabel')
+        self._label(p, '填写工件信息并确认装夹和行程后，可在“一键实验流程”连续完成四项测量。程序可自动连接设备并使用当前工件零点或本机型的内置零点。', style='Sub.TLabel')
         card=ttk.LabelFrame(p, text='工件信息', padding=10); card.pack(fill='x', pady=8)
         cfg=production_config(self.config_data)
         self.serial=tk.StringVar(); self.profile=tk.StringVar(value=PROFILES[cfg['profile']]['label'])
@@ -567,13 +573,14 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 self._display_saved_result(task, self.saved_result_views[task])
                 continue
             record = self.session.data['measurements'].get(task, {})
+            self.sequence_timers[task].set(clock_text(*saved_time(record)))
             result = record.get('result') or {}
             if task == 'phase_hall':
                 self.phase_folder = self.session.folder/record['folder'] if record.get('folder') else None
                 self.phase_rows = self._read_phase_rows(self.phase_folder) if self.phase_folder else []
             if task == 'elec_alignment':
                 self.alignment_rows = (self._read_alignment_rows(self._alignment_root())
-                    if record.get('folder') and result.get('calibration_schema') != 'force_peak_vector_v1' else [])
+                    if record.get('folder') and result.get('calibration_schema') not in VECTOR_SCHEMAS else [])
             self.clear_charts(view)
             view['progress']['value'] = 100 if record.get('state') == 'completed' else 0
             view['status'].set({'completed':'已恢复结果', 'failed':'上次失败，可重测',
@@ -611,8 +618,6 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         # Confirmation is shared by the unified sequence above the detail area.
         row=ttk.Frame(p);row.pack(fill='x',pady=8)
         ttk.Button(row,text='打开本项记录',command=lambda:self.open_task(task)).pack(side='right')
-        timer=tk.StringVar(value='计时 00:00:00')
-        ttk.Label(row,textvariable=timer,style='Sub.TLabel').pack(side='right',padx=18)
         status=tk.StringVar(value='尚未测试');ttk.Label(row,textvariable=status,wraplength=680).pack(side='left',padx=18)
         if task in ('thrust','hall'):
             controls=ttk.Frame(p)
@@ -638,7 +643,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             adc_chart.pack(fill='both',expand=True)
             adc_parameters=tk.StringVar(value='图1重要参数：等待霍尔位置标定结果')
             self._label(adc_page,textvariable=adc_parameters,wraplength=1000,font=(FONT,11))
-            self._label(hall_page,'去程建立位置表，回程独立验证。板端一维位置回折时，使用上位机双通道标定。',style='Sub.TLabel')
+            self._label(hall_page,'起点重算板端零角。去程按 0.1 mm 霍尔位置制表，回程独立验证。',style='Sub.TLabel')
             self._editable(ttk.Button(hall_page, text='将本工件位置补偿表写入板端', command=self.save_workpiece_lut)).pack(anchor='w')
             self._label(force_page,'不同速度自动叠加；同色为同一速度，实线为齿槽力、虚线为摩擦力；红线为 0 N。速度箭头表示“设定→指令”。',style='Sub.TLabel')
             self._build_manual_force_alignment(force_page)
@@ -663,7 +668,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             else:
                 chart=Chart(p,xlabel='位置 / mm',ylabel='测量值',height=260)
                 chart.pack(fill='both',expand=True,pady=(10,4))
-        self.views[task]=dict(recipe=recipe,confirm=confirm,status=status,progress=progress,result=result,chart=chart,force_chart=force_chart,adc_chart=adc_chart,adc_parameters=locals().get('adc_parameters'),timer=timer)
+        self.views[task]=dict(recipe=recipe,confirm=confirm,status=status,progress=progress,result=result,chart=chart,force_chart=force_chart,adc_chart=adc_chart,adc_parameters=locals().get('adc_parameters'))
 
     def _build_phase_hall(self):
         """Compact production page for the migrated current/Hall experiment."""
@@ -679,10 +684,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         stop.pack(side='left', padx=8)
         open_button = ttk.Button(button_frame, text='打开结果目录', command=self.open_phase_hall)
         open_button.pack(side='left', padx=8)
-        timer = tk.StringVar(value='计时 00:00:00')
-        ttk.Label(button_frame, textvariable=timer, style='Sub.TLabel').pack(side='left', padx=14)
         # A/B phase current belongs only to this experiment.  Keep it in the
-        # green live-data area beside the three experiment buttons; the global
+        # green live-data area beside the experiment buttons; the global
         # top card remains the normal CAN Iq card for every page.
         self.phase_live = tk.StringVar(value='实时 A/B 相电流与测点：等待设备回读…')
         live_frame = tk.LabelFrame(controls, text='实时 A/B 相电流与测点', bg=BG, fg=INK,
@@ -709,18 +712,18 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         # recipe changes, record refreshes and global locking remain uniform.
         self.views['phase_hall'] = dict(recipe=recipe, confirm=tk.BooleanVar(value=True),
                                        status=status, progress=progress, result=result,
-                                       chart=canvas, phase_canvas=canvas, pwm_current=pwm_current, timer=timer)
+                                       chart=canvas, phase_canvas=canvas, pwm_current=pwm_current)
 
     def _clear_vector_display(self):
-        view = self.views['elec_alignment']
-        self.clear_charts(view)
-        view['vector_tabs'].select(0)
-        self.live_points['elec_alignment'] = []
+        for task in ('elec_alignment', 'thrust_scan'):
+            view = self.views[task]
+            self.clear_charts(view)
+            view['vector_tabs'].select(0)
+            self.live_points[task] = []
+            view['progress']['value'] = 0
+            view['status'].set('等待本轮'+TASKS[task])
+            view['result'].set('等待本轮采集与分析')
         self.alignment_rows = []
-        view['progress']['value'] = 0
-        view['timer'].set(self._stopwatch_text(0))
-        view['status'].set('准备新一轮八矢量往返')
-        view['result'].set('等待本轮采集与分析')
 
     def _build_elec_alignment(self):
         from prod_vector_view import build_vector_page
@@ -749,42 +752,30 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             return
         self.pages[key].tkraise();self.refresh_recipe_text()
 
-    @staticmethod
-    def _stopwatch_text(seconds):
-        total = max(0, int(seconds))
-        hours, remainder = divmod(total, 3600)
-        minutes, secs = divmod(remainder, 60)
-        return f'计时 {hours:02d}:{minutes:02d}:{secs:02d}'
-
-    def _stopwatch_start(self, task):
-        """Start one experiment's stopwatch and reset only that experiment."""
+    def _stopwatch_start(self, task, job):
         self._stopwatch_stop(task)
-        self._stopwatch_started[task] = time.monotonic()
-        view = self.views.get(task)
-        if view and view.get('timer'):
-            view['timer'].set(self._stopwatch_text(0))
+        record = self.session.data['measurements'].get(task, {}) if self.session else {}
+        job.elapsed_before = record.get('elapsed_s', 0.)
+        self._timed_jobs[task] = (job, record.get('elapsed_qualifier', ''))
         self._stopwatch_update(task)
 
     def _stopwatch_update(self, task):
-        started = self._stopwatch_started.get(task)
-        view = self.views.get(task)
-        if started is None or not view or not view.get('timer'):
-            return
-        view['timer'].set(self._stopwatch_text(time.monotonic() - started))
-        self._stopwatch_after[task] = self.after(200, lambda t=task: self._stopwatch_update(t))
+        self._stopwatch_after.pop(task, None)
+        entry = self._timed_jobs.get(task)
+        if entry:
+            job, qualifier = entry
+            self.sequence_timers[task].set(clock_text(job.elapsed_before + (attempt_seconds(job, live=True) or 0.), qualifier))
+            if getattr(job, 'measurement_finished', None) is None:
+                self._stopwatch_after[task] = self.after(200, lambda: self._stopwatch_update(task))
 
     def _stopwatch_stop(self, task):
-        """Stop and leave the final elapsed time visible for this task."""
-        after_id = self._stopwatch_after.pop(task, None)
-        if after_id is not None:
-            try:
-                self.after_cancel(after_id)
-            except tk.TclError:
-                pass
-        started = self._stopwatch_started.pop(task, None)
-        view = self.views.get(task)
-        if started is not None and view and view.get('timer'):
-            view['timer'].set(self._stopwatch_text(time.monotonic() - started))
+        callback = self._stopwatch_after.pop(task, None)
+        if callback is not None:
+            self.after_cancel(callback)
+        entry = self._timed_jobs.pop(task, None)
+        if entry:
+            job, qualifier = entry
+            self.sequence_timers[task].set(clock_text(job.elapsed_before + (attempt_seconds(job) or 0.), qualifier))
 
     def _profile_key(self):
         return next(k for k,v in PROFILES.items() if v['label']==self.profile.get())
@@ -798,7 +789,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
     def _on_mousewheel(self,event):
         widget=event.widget
         # 日志和记录表使用控件自己的滚轮；设置页即使鼠标在输入框上也滚动整页。
-        while widget is not None and widget not in (self.setup_canvas,self.pages['setup'],self.sequence_canvas):
+        while widget is not None and widget not in (self.setup_canvas,self.pages['setup'],self.sequence_canvas,self.flash_sidebar_canvas):
             widget=getattr(widget,'master',None)
         if widget is None:return
         delta=getattr(event,'delta',0)
@@ -807,7 +798,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self._wheel_delta+=delta
         steps=int(self._wheel_delta/120)
         if steps:
-            canvas = self.sequence_canvas if widget is self.sequence_canvas else self.setup_canvas
+            canvas = self.setup_canvas if widget is self.pages['setup'] else widget
             canvas.yview_scroll(-steps*3,'units')
             self._wheel_delta-=steps*120
         return 'break'
@@ -826,6 +817,16 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
     def _latch_fault(self, reason):
         self._fault_latched = True
         self._fault_reason = str(reason)
+
+    def _stop_status_message(self):
+        if self._fault_reason:
+            return self._fault_reason
+        if self._pending_stop_worker is not None and self._pending_stop_worker.is_alive():
+            return '停止指令仍在执行，完成后可点击“清除报警”复核'
+        if self.unconfirmed_pwm_target is not None:
+            channel, node = self.unconfirmed_pwm_target
+            return f'等待确认 CAN 通道 {channel}、Motor {node} 的输出已关闭，请点击“清除报警”复核'
+        return '上次停止状态待确认，请点击“清除报警”复核步进停稳状态'
 
     def _remember_stop_failure(self, *, motor=False, stepper=False, worker=None):
         if self.simulate:
@@ -894,6 +895,11 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
     def auto_set_motor_zero(self):
         """Prepare the selected force firmware, then automatically set the zero."""
         if self.busy or self.closing or self._auto_zero_preparing():return
+        if self.fault_latched:
+            message = self._stop_status_message()
+            self.move_status.set(message)
+            self.notify(message)
+            return
         try:
             if not self._is_auto_position_profile():raise ValueError('请先选择大、中、小电机规格')
             recipe = self.recipe()
@@ -1054,6 +1060,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.nav_info.set(f"已恢复工件 {recipe['serial']}\n原有数据已保留")
         for task,v in self.views.items():
             record=session.data['measurements'].get(task,{})
+            self.sequence_timers[task].set(clock_text(*saved_time(record)))
             result=record.get('result') or {}
             if task=='hall' and record.get('state')=='completed' and record.get('folder'):
                 result=refresh_hall_result(session.folder/record['folder'],result,session.recipe_for(task)['settings'])
@@ -1063,7 +1070,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 self.phase_rows = self._read_phase_rows(self.phase_folder) if self.phase_folder else []
             if task == 'elec_alignment':
                 self.alignment_rows = (self._read_alignment_rows(self._alignment_root())
-                    if record.get('folder') and result.get('calibration_schema') != 'force_peak_vector_v1' else [])
+                    if record.get('folder') and result.get('calibration_schema') not in VECTOR_SCHEMAS else [])
             self.clear_charts(v);v['progress']['value']=100 if record.get('state')=='completed' else 0
             v['status'].set({'completed':'已恢复结果','failed':'上次失败，可续测','stopped':'上次中断，可续测'}.get(record.get('state'),'尚未测试'))
             v['result'].set(self.result_text(task,result) if result.get('summary') else record.get('error') or '尚未测试')
@@ -1071,7 +1078,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             elif task=='phase_hall' and self.phase_rows:v['pwm_current'].set_rows(self.phase_rows)
             if record:
                 v['result'].set('本项已保存参数：'+recipe_caption(session.recipe_for(task))+'\n'+v['result'].get())
-        self.refresh_recipe_text();self.refresh_records()
+        self.refresh_recipe_text();self.refresh_records();self._sync_workpiece_flash(restore_base=True)
         self.notify('工件记录已恢复；零点需核对并恢复，程序不会自动运动')
         self._schedule_saved_results_refresh()
 
@@ -1098,12 +1105,6 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 Mechanics(**self.config_data['bench']['mechanics']).check_position((absolute-reference)*sign)
                 self.positioning.reference_mm=reference;self.positioning.axis_sign=sign
                 self.engine.position=(absolute-reference)*sign;self.engine.origin_context=[reference,sign]
-                record = self.session.data['measurements'].get(task, {}) if task else {}
-                proof = record.get('position_datum') or self.session.data.get('position_datum')
-                if proof:
-                    if (proof['reference_mm'], proof['axis_sign'], proof['node']) != (reference, sign, previous['motor_id']):
-                        raise ValueError('模拟记录的工件零点或节点不一致')
-                    self.engine.position_generation = proof['datum']
             else:
                 from bench_stepper import wait_stopped
                 from bench_travel import stable_scale
@@ -1124,15 +1125,31 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                         if saved: break
                 restore_motion_origin(self.bench.service,mechanics,saved)
                 proof = self.session.data['measurements'].get(task, {}).get('position_datum') if task else None
-                proof = proof or self.session.data.get('position_datum')
+                saved_datum = self.session.data.get('position_datum') or {}
+                live_datum = getattr(self.bench, 'position_datum', None) or {}
+                for pending in (saved_datum, live_datum):
+                    if not within_zero_tolerance(pending.get('adc_rebase_at_mm', 0.0)):
+                        proof = pending
+                proof = proof or saved_datum
                 self.bench.position_datum = None
                 if proof:
                     info = self.can.position_info()
-                    if (proof['reference_mm'] != reference or proof['axis_sign'] != sign or
-                            proof['node'] != self.can.motor_id or proof['datum'] != info['datum'] or
-                            proof['zero_rad'] != info['zero_rad']):
-                        raise ValueError('记录与板端零点不同，请移动到工件零点重新设置')
+                    rel_now = (absolute - reference) * sign
+                    if (proof['reference_mm'] != reference or proof['axis_sign'] != sign
+                            or proof['node'] != self.can.motor_id):
+                        raise ValueError('记录零点的磁栅参考、方向或电机节点与当前不一致')
+                    pending_rebase = not within_zero_tolerance(proof.get('adc_rebase_at_mm', 0.0))
+                    if pending_rebase:
+                        # Keep the workpiece reference pending until Hall capture returns to it.
+                        proof = dict(proof, zero_rad=info['zero_rad'], datum=info['datum'])
+                    elif abs(info['zero_rad'] - proof['zero_rad']) > 1e-5:
+                        # This angle was measured at this workpiece's physical zero. Restoring
+                        # that recorded value never redefines the current position as the origin.
+                        restored_zero = self.can.save_position_zero(proof['zero_rad'],
+                            tolerance=WORKPIECE_ZERO_TOLERANCE_MM, verify_at_zero=within_zero_tolerance(rel_now))
+                        proof = dict(restored_zero, reference_mm=reference, axis_sign=sign)
                     self.bench.position_datum = proof
+                    self.zero_flash_receipt = None if pending_rebase else proof
         def done(value,error):
             restored = self._restore_recorded_hall_setup()
             if error:
@@ -1151,7 +1168,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         return recipe
 
     def _profile_changed(self,_=None):
-        spec=PROFILES[self._profile_key()];self.motor_box.configure(values=spec['motor_ids']);self.motor.set(str(spec['default_id']))
+        profile = self._profile_key()
+        spec=PROFILES[profile];self.motor_box.configure(values=spec['motor_ids']);self.motor.set(str(spec['default_id']))
         self._sync_auto_zero_reference()
         self._update_motion_controls()
 
@@ -1253,7 +1271,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.alignment_terminal_text = ''
         for task, view in self.views.items():
             self._stopwatch_stop(task)
-            if view.get('timer') is not None:view['timer'].set(self._stopwatch_text(0))
+            self.sequence_timers[task].set(clock_text(0))
             view['confirm'].set(False)
             for key in ('physical_confirm', 'free_space_confirm'):
                 if key in view:view[key].set(False)
@@ -1341,6 +1359,16 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             view['progress']['value'] = 0
             view['status'].set('尚未测试');view['result'].set('尚未测试')
             entry = entries.get(task)
+            if not entry:
+                from prod_continue import _core
+                record = session.data['measurements'].get(task) if session else None
+                if record:
+                    try:
+                        if _core(session.recipe_for(task)) != _core(recipe):
+                            record = None
+                    except ValueError:
+                        record = None
+                self.sequence_timers[task].set(clock_text(*saved_time(record)))
             self.sequence.states[task] = 'pending'
             if not entry:continue
             self._display_saved_result(task, entry)
@@ -1350,10 +1378,13 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         for task, checks in self.sequence_checks.items():
             for index in range(len(checks)):
                 self._sequence_check(task, index, False)
-        self._sequence_check('elec_alignment', 1, bool(entries.get('hall', {}).get('completed')))
-        vector_entry = entries.get('elec_alignment', {})
-        applied = ((vector_entry.get('result') or {}).get('force_compensation') or {}).get('state') == 'applied'
-        self._sequence_check('phase_hall', 0, bool(vector_entry.get('completed') and applied))
+        if session is not None:
+            self._sync_workpiece_flash(restore_base=True)
+        hall_done = bool(entries.get('hall', {}).get('completed'))
+        phase_done = bool(entries.get('phase_hall', {}).get('completed'))
+        self._sequence_check('thrust_scan', 2, thrust_done)
+        self._sequence_check('phase_hall', 0, hall_done)
+        self._sequence_check('elec_alignment', 1, bool(hall_done and phase_done))
         self.sequence_status.set(
             f'已自动恢复匹配结果：{completed} 项完成；绿色表示原实验已完成，测量前仍需重新检查。'
             if entries else '当前参数没有可准确匹配的历史结果；可单独测量或一键全部测量。')
@@ -1364,6 +1395,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
     def _display_saved_result(self, task, entry):
         """Render one validated historical view; damaged content stays ungreen."""
         view = self.views[task]
+        self.sequence_timers[task].set(clock_text(*saved_time(entry.get('record'))))
         self.clear_charts(view)
         try:
             result = entry['result']
@@ -1371,7 +1403,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 self.phase_folder = entry['folder']
                 self.phase_rows = self._read_phase_rows(entry['folder'])
             elif task == 'elec_alignment':
-                self.alignment_rows = ([] if result.get('calibration_schema') == 'force_peak_vector_v1'
+                self.alignment_rows = ([] if result.get('calibration_schema') in VECTOR_SCHEMAS
                     else self._read_alignment_rows(entry['round_folder'] or entry['folder']))
             done = entry['completed']
             source = '历史归档' if entry['archived'] else '已保存记录'
@@ -1381,8 +1413,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                                else entry.get('error') or '已保存记录')
             if (task == 'elec_alignment' and self.alignment_rows
                     and (entry.get('record') or {}).get('state') == 'completed'):
-                view['status'].set('历史吸附电角度已保存 · 尚无同轮推力系数')
-            if result and (done or result.get('calibration_schema') == 'force_peak_vector_v1'):
+                view['status'].set('历史吸附电角度已保存')
+            if result and (done or task == 'thrust_scan' or result.get('calibration_schema') in VECTOR_SCHEMAS):
                 self.draw_result(task, result)
             elif task == 'phase_hall' and self.phase_rows:view['pwm_current'].set_rows(self.phase_rows)
             elif task == 'elec_alignment' and self.alignment_rows:self.draw_elec_alignment()
@@ -1409,7 +1441,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             self._sequence_invalidate_firmware_check()
         self._measurement_view_generation += 1
         generation = self._measurement_view_generation
-        display_events = {'progress', 'point', 'force_pass', 'phase_status', 'phase_point',
+        display_events = {'progress', 'point', 'kb_curve', 'force_pass', 'position_datum', 'phase_status', 'phase_point',
                           'alignment_status', 'alignment_point'}
         def emit(kind, value):
             if kind in display_events:
@@ -1436,15 +1468,24 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             for task,v in self.views.items():
                 if task == 'hall':
                     detail=f'{dynamic_route} · {speed_text} · 磁栅每 0.3 mm 即时单次读力'
+                elif task == 'thrust_scan':
+                    from prod_thrust_scan import PEAK_WINDOWS_MM
+                    from prod_vector_scan import THRUST_ANGLES, THRUST_SPEED_MM_S
+                    angles = '、'.join(f'{a:g}°' for a in THRUST_ANGLES)
+                    lo, hi = PEAK_WINDOWS_MM[self._profile_key()]
+                    detail = (f'固定电角度 {angles}，新测速度 {THRUST_SPEED_MM_S:g} mm/s，每个角度往返一次。'
+                              f'{spec["label"]}取峰区间 {lo:g} 至 {hi:g} mm，使用同位置去回程平均力。')
                 elif task == 'phase_hall':
                     detail=(f'位置（mm）：{phase_targets}，换位后关断等待 {PHASE_POSITION_WAIT_S:g} 秒'
                             f' · 每 {PHASE_CCR_SCAN_STEP} CCR 采点 · 相电流停止阈值 {phase_current_limit:g} A'
                             f' · 磁栅偏移容差 ±{PHASE_POSITION_STABILITY_MM:g} mm')
                 else:
-                    detail=f'每个电角度完成一次往返，回到工件零点后关闭励磁，等待 {VECTOR_ANGLE_WAIT_S:g} 秒再切换到下一角度。'
+                    continue
                 v['recipe'].set(f"{spec['label']} · Motor {self.motor.get()} · 行程 0～{length:g} mm\n{detail}")
         except (ValueError,StopIteration):
-            for view in self.views.values():view['recipe'].set('工件参数待完善，请核对规格、Motor ID 与行程。')
+            for view in self.views.values():
+                if 'recipe' in view:
+                    view['recipe'].set('工件参数待完善，请核对规格、Motor ID 与行程。')
         self._sync_manual_force_controls()
 
     def lock(self,flag):
@@ -1751,47 +1792,69 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         def action():
             if self.simulate:
                 self.engine.position_generation = 0x4C550000 | ((getattr(self.engine, 'position_generation', 0) + 1) & 0xffff)
-                return self.positioning.set_zero(sign)
+                value = self.positioning.set_zero(sign)
+                receipt = dict(
+                    datum=self.engine.position_generation,
+                    zero_rad=0.0,
+                    from_flash=1,
+                    reference_mm=value,
+                    axis_sign=sign,
+                    verified=True,
+                    simulated=True,
+                    timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
+                )
+                return value, receipt
             self.can.check()
             if not existing_recipe or self.can.motor_id != existing_recipe['motor_id']: raise ValueError('设零时 CAN 节点与工件不一致')
             self.bench.position_datum = None
-            # A completed move proves that the target was reached, but the
-            # device service still requires a *new* stopped scale and stepper
-            # sample before it will publish the new coordinate frame.  The old
-            # code skipped this refresh for the automatic post-move path.  In
-            # practice that left the physical slider at zero while
-            # set_position_reference() rejected a stale sample, so the UI kept
-            # zero_ready=False and the measurement buttons stayed blocked.
             if not already_stopped:
                 from bench_stepper import wait_stopped
                 wait_stopped(self.bench.service)
             from bench_travel import stable_scale
             stopped = stable_scale(self.bench.service)
-            proof = self.can.recalculate_position_zero(limit_A=production_config(self.config_data).get('current_zero_limit_A', .05))
+            # Unify board Hall position zero (0x20E Group 7 hallZeroAngleRad) with magnetic scale 0.0 mm right at auto-zero.
+            proof = self.can.recalculate_position_zero(tolerance=WORKPIECE_ZERO_TOLERANCE_MM,
+                limit_A=production_config(self.config_data).get('current_zero_limit_A', .05))
             final = stable_scale(self.bench.service)
-            if abs(final.absolute_mm - stopped.absolute_mm) > .03:
+            if not within_zero_tolerance(final.absolute_mm - stopped.absolute_mm):
                 raise ValueError('板端取零期间磁栅位置发生变化，请停稳后重新设零')
             value = self.bench.set_zero_here(axis_sign=sign)
-            self.bench.position_datum = dict(proof, reference_mm=value, axis_sign=sign)
-            return value
-        def done(value,error):
+            receipt = dict(
+                proof,
+                reference_mm=value,
+                axis_sign=sign,
+                verified=True,
+                simulated=False,
+                timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
+            )
+            self.bench.position_datum = receipt
+            return value, receipt
+        def done(payload,error):
             if error:
                 self._set_zero_status('设零未确认，请检查板端和磁栅反馈', ready=False)
+                if hasattr(self, '_set_flash_verify'):
+                    self._set_flash_verify('zero', 'failed', str(error))
                 self.notify(error);return
-            # Publish the coordinate-frame state before refreshing records or
-            # redrawing charts.  Those are secondary UI tasks; if one of them
-            # fails, the successful hardware zero must still unlock testing and
-            # remain visible on the page.
             try:
+                value, zero_receipt = payload if isinstance(payload, tuple) else (payload, None)
                 value=float(value)
                 if not math.isfinite(value):raise ValueError('零点反馈不是有限数')
                 self.zero_ready=True
+                self.zero_flash_receipt = zero_receipt
                 if self.simulate:self.engine.origin_context=[value,sign]
-                message=(f'{self._auto_position_label()}自动零点已设置（绝对位置 {value:.4f} mm）' if automatic
-                         else f'工件零点已设置（绝对位置 {value:.4f} mm）')
+                z_rad = float((zero_receipt or {}).get('zero_rad', 0.0))
+                sim_tag = '【模拟】' if self.simulate else ''
+                kind_txt = f'{self._auto_position_label()}自动零点' if automatic else '工件零点'
+                message = (f'{sim_tag}{kind_txt}已与板端统一并写入 Flash'
+                           f'（组7 霍尔零点={z_rad:+.5f} rad，磁栅绝对 {value:.4f} mm → 0.0000 mm）')
                 self._set_zero_status(message, ready=True)
+                if hasattr(self, '_set_flash_verify'):
+                    self._set_flash_verify(
+                        'zero', 'done',
+                        f'{sim_tag}组7={z_rad:+.5f} rad · Flash回读一致（磁栅 {value:.4f} mm ↔ 板端 0.000 mm）',
+                    )
                 self.target_mode.set('工件相对位置');self.target.set('0')
-                self.move_status.set('零点已完成，可开始测试。')
+                self.move_status.set('板端与磁栅零点已统一校验完成，可开始测试。')
             except Exception as exc:
                 self.zero_ready=False
                 self._set_zero_status('零点反馈无效，未解锁测量', ready=False)
@@ -1799,7 +1862,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             preserve_session = (existing_session is not None and self.session is existing_session
                                 and existing_session.data.get('recipe') == existing_recipe)
             if preserve_session:
-                existing_session.data['position_datum'] = self._workpiece_position_datum(existing_recipe)
+                existing_session.data['position_datum'] = None if self.simulate else self.bench.position_datum
+                if self.zero_flash_receipt:
+                    existing_session.data['zero_unification'] = self.zero_flash_receipt
                 existing_session.set_origin(value, sign)
             else:
                 self.session=None
@@ -1839,18 +1904,77 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.serial.set('');self._recipe_changed();self.show_page('setup')
 
     def clear_alarm(self):
-        self._background(lambda:'模拟报警已清除' if self.simulate else self.bench.clear_alarm(),lambda value,error:self.notify(error or str(value)))
+        if self.busy or self.closing or self.destroyed:
+            return
+        target = self.unconfirmed_pwm_target
+        stepper_pending = self.unconfirmed_stepper_stop
+        worker = self._pending_stop_worker
+        service, client = self.bench.service, self.can.client
+        simulated = self.simulate
 
-    def _require_vector_baseline(self, recipe, config, reference, sign):
-        from bench_stepper import Mechanics
-        from prod_vector_compensation import load_force_baseline
+        def original_motor_selected():
+            return target is None or (self.channel.get().strip(), self.motor.get().strip()) == (target[0], str(target[1]))
+
+        if not original_motor_selected():
+            self.notify(f'请先选择原 CAN 通道 {target[0]}、Motor {target[1]}，再复核关闭输出')
+            return
+        ticket = self.sequence_stop_check = object()
+
+        def clear_and_verify():
+            if worker is not None and worker.is_alive():
+                worker.join(3.)
+                if worker.is_alive():
+                    raise RuntimeError('停止指令仍在执行，请待结束后再复核')
+            if simulated:
+                return '模拟台架已确认停稳'
+            alarms = self.bench.clear_alarm()
+            self.bench.verify_standstill()
+            if target is not None:
+                self._verify_motor_off(target)
+            return ('驱动器报警已清除，步进已停稳' if alarms['before'] else '步进已停稳，驱动器报警码为 0')
+
+        def done(message, error):
+            if ticket is not self.sequence_stop_check or self.closing or self.destroyed:
+                return
+            self.sequence_stop_check = None
+            if (self.simulate != simulated or self.bench.service is not service
+                    or self.unconfirmed_pwm_target != target or self.unconfirmed_stepper_stop != stepper_pending
+                    or self._pending_stop_worker is not worker
+                    or (target is not None and (self.can.client is not client or not original_motor_selected()))):
+                self.notify('复核期间连接或停止请求已改变，请重新点击“清除报警”')
+                return
+            if error:
+                self.move_status.set(error)
+                self.notify(error)
+                return
+            self.unconfirmed_pwm_target = None
+            self.unconfirmed_stepper_stop = False
+            self._pending_stop_worker = None
+            if self._fault_reason:
+                message += '。'+self._fault_reason
+            else:
+                self.fault_latched = False
+                if target is not None:
+                    message += '，电机输出已确认关闭'
+                if '停止' in self.zero_text.get() and not self.zero_ready:
+                    self._set_zero_status('当前工件待设置或恢复零点')
+            self.move_status.set(message)
+            self.notify(message)
+
+        self._background(clear_and_verify, done)
+
+    def _require_angle_inputs(self):
+        from prod_position_protocol import extract_current_comp_groups
         record = self.session.data['measurements'].get('hall') or {}
         if record.get('state') != 'completed' or not record.get('folder'):
-            raise ValueError('请先完成本工件 1 mm/s 的齿槽力与摩擦力实验')
-        _, speed = Mechanics(**config['production_mechanics']).speed(config['speed_mm_s'])
-        effective = dict(config, scale_zero_absolute_mm=reference, scale_coordinate_sign=sign, actual_speed_mm_s=speed)
-        load_force_baseline(self.session.folder/record['folder'], recipe, effective, simulated=self.simulate,
-                            force_zero=self.engine.force_zero_metadata(), hall_result=record.get('result'))
+            raise ValueError('请先完成本工件 1 mm/s 的齿槽力、摩擦力与霍尔位置查表实验')
+        phase_record = self.session.data['measurements'].get('phase_hall') or {}
+        if phase_record.get('state') != 'completed' or not phase_record.get('folder'):
+            raise ValueError('请先完成本工件的“电流对霍尔影响”实验')
+        table = alignment_hall_table(record.get('result') or {}, self.session.recipe_for('hall'))
+        extract_current_comp_groups(phase_record.get('result') or {})
+        if self.simulate and table['datum'] != getattr(self.engine, 'position_generation', table['datum']):
+            raise ValueError('模拟工件的霍尔零点已改变，请重新测量位置补偿表')
 
     def _refresh_compensated_vector_view(self):
         if not self.session: return
@@ -1861,18 +1985,31 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.saved_result_views.pop('elec_alignment', None)
         view = self.views['elec_alignment']
         ready = compensation.get('state') == 'applied'
-        view['status'].set('已按 1 mm/s 基线校正' if ready else '推力系数待校正')
+        status = '已按 1 mm/s 基线校正' if ready else '推力系数待校正'
+        if ready and compensation.get('method') == 'zero_current_roundtrip_baseline':
+            speed = (result.get('scan_config') or {}).get('speed_mm_s')
+            status = f'已按 {speed:g} mm/s 的 0 A 往返基线校正' if isinstance(speed, (int, float)) else '已按本轮 0 A 往返基线校正'
+        if result.get('calibration_schema') == FIXED_ANGLE and not result['fit'].get('valid'):
+            ready, status = False, result['fit']['reason']
+        view['status'].set(status)
         view['result'].set(self.result_text('elec_alignment', result))
         self.draw_result('elec_alignment', result)
-        self._sequence_check('elec_alignment', 2, ready, '' if ready else compensation.get('reason', ''))
+        self._sequence_check('elec_alignment', 2, ready, '' if ready else (compensation.get('reason') or status))
 
-    def start_test(self,task,resume=False):
+    def start_test(self,task,resume=False, *, current_only=False):
         if self.busy or self.closing:return
         if self.sequence.active and not self.sequence_starting:
             self.notify('统一流程正在进行，请使用顶部流程控制');return
+        if task in ('elec_alignment', 'thrust_scan') and not self.sequence_starting:
+            return (self.continue_experiment(task) if resume else
+                    self.remeasure_experiment(task, current_only=current_only))
         try:
-            if task in ('elec_alignment', 'hall', 'thrust'):self._sequence_require_start_firmware(task)
-            if self.fault_latched:raise ValueError('上次停止指令异常，请检查设备并断开、重新连接后再测')
+            independent = self.sequence.single_task == task
+            use_flash = not independent or uses_scoped_alignment(task, self.session)
+            if task in ('elec_alignment', 'thrust_scan') and use_flash and not self._sequence_stage_params_ready(task):
+                raise ValueError('当前工件的本项板端参数尚未通过 Flash 回读核验')
+            if task in ('elec_alignment', 'hall', 'thrust', 'thrust_scan'):self._sequence_require_start_firmware(task)
+            if self.fault_latched:raise ValueError(self._stop_status_message())
             if self.job and self.job.stop_worker and self.job.stop_worker.is_alive():raise ValueError('停止指令仍在处理，请等待')
             if task == 'hall' and not self.sequence.active and not resume:
                 self.commit_dynamic_speed()
@@ -1891,32 +2028,71 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                     self.can.check()
                     if self.can.motor_id!=recipe['motor_id']:raise ValueError('当前 CAN 连接的 Motor ID 与工件不同，请重新连接')
             vector_config = None
-            if task == 'elec_alignment':
-                vector_config = vector_scan_config(recipe, self.config_data['bench'])
-            if self._measurement_session(recipe, task, resume=resume) is None:
+            if current_only and task != 'thrust_scan':
+                raise ValueError('本项不支持推力峰值补测')
+            if task == 'thrust_scan':
+                from prod_vector_scan import vector_scan_config
+                vector_config = vector_scan_config(recipe, self.config_data['bench'], task=task,
+                    preflight_flash=self.sequence_elec_flash[1] if use_flash else None)
+            if self._measurement_session(recipe, task, resume=resume or current_only) is None:
                 return
-            if task in ('elec_alignment', 'hall', 'thrust'):self._sequence_require_start_firmware(task)
+            if task in ('elec_alignment', 'hall', 'thrust', 'thrust_scan'):self._sequence_require_start_firmware(task)
+            if resume and task == 'thrust_scan':
+                record = self.session.data['measurements'].get(task) or {}
+                stored = record.get('result') or {}
+                current_only = bool(record.get('current_retest_active') or stored.get('force_retest_angles')
+                                    or (stored.get('current_retest') or {}).get('pending'))
             reference=self.positioning.reference_mm if self.simulate else self.bench.reference_mm
             axis=self.positioning.axis_sign if self.simulate else self.bench.axis_sign
-            if resume and self.session.origin_for(task)!=dict(reference_mm=reference,axis_sign=axis):
+            if (current_only or resume) and task != 'elec_alignment' and self.session.origin_for(task)!=dict(reference_mm=reference,axis_sign=axis):
                 raise ValueError('零点与记录不一致，请点击恢复记录零点；不要重新设零后混合数据')
             if task == 'elec_alignment':
-                self._require_vector_baseline(recipe, vector_config, reference, axis)
+                if self.sequence.active and self.sequence.single_task is None:
+                    # Validate prior Hall LUT and Phase-Hall records in the full sequence.
+                    self._require_angle_inputs()
+                category = self.session.folder/self.session.data['measurements'].get(task, {}).get('folder', '电角度标定')
+                from prod_kb_sweep import (
+                    CHECKPOINT_FILE, LegacyBoardBCheckpoint, kb_sweep_config, load_sweep_checkpoint,
+                    resume_sweep_options,
+                )
+                options = resume_sweep_options(category) if resume else {}
+                vector_config = kb_sweep_config(
+                    recipe, self.config_data['bench'], thrust_cfg=self.config_data.get('thrust_test'),
+                    preflight_flash=self.sequence_elec_flash[1] if use_flash else None, **options)
+                if resume and (category/CHECKPOINT_FILE).is_file():
+                    try:
+                        load_sweep_checkpoint(category, vector_config, simulated=self.simulate)
+                    except LegacyBoardBCheckpoint as exc:
+                        self.log(f'{exc} 本项原记录将归档。')
+                        resume = False
+                elif resume:
+                    self.log('当前记录没有 B 扫参断点，归档已有数据后开始新一轮电角度标定')
+                    resume = False
             if self.simulate:
                 self.engine.origin_context=[reference,axis]
-            if resume:
-                from prod_workflow import has_resume_setup, validate_force_zero_resume
+            if resume and not current_only and task != 'elec_alignment':
+                from prod_workflow import validate_force_zero_resume
                 candidate=self.session.folder/self.session.data['measurements'][task]['folder']
-                if has_resume_setup(task, candidate):
-                    validate_force_zero_resume(candidate,self.engine.force_zero_metadata())
+                validate_force_zero_resume(candidate,self.engine.force_zero_metadata(), task=task)
                 if task == 'hall':
                     from prod_continue import _hall_resume
                     _hall_resume(self.session,candidate,recipe,self.simulate)
             from prod_motion_origin import motion_origin
             origin_motion=None if self.simulate else motion_origin(self.bench.service,self.bench.mechanics())
-            self.session.data['position_datum'] = self._workpiece_position_datum(recipe)
-            self.session.set_origin(reference,axis,origin_motion)
-            folder=self.session.resume(task) if resume else self.session.start(task)
+            self.session.data['position_datum'] = None if self.simulate else getattr(self.bench,'position_datum',None)
+            if getattr(self, 'zero_flash_receipt', None):
+                self.session.data['zero_unification'] = self.zero_flash_receipt
+            if current_only:
+                from prod_vector_compensation import pending_current_record
+                from prod_workflow import validate_force_zero_resume
+                folder, record = pending_current_record(self.session, task)
+                validate_force_zero_resume(folder, self.engine.force_zero_metadata(), task=task)
+                prepare_timed_resume(record)
+                record.update(state='running', current_retest_active=True, attempts=record.get('attempts', 1)+1, error='')
+                self.session.save()
+            else:
+                self.session.set_origin(reference,axis,origin_motion)
+                folder=self.session.resume(task) if resume else self.session.start(task, standalone=independent)
             if task == 'hall':
                 self._refresh_compensated_vector_view()
             if not resume:self._sequence_measurement_started(task)
@@ -1925,7 +2101,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             # Only an interrupted legacy three-speed plan can dispatch more than one pass.
             sweep = task == 'hall' and resume and (folder/PLAN).is_file()
             self.job=TestJob(self.engine,task,recipe,folder,self._measurement_emitter(task),resume=resume,
-                             speed_sweep=sweep, vector_config=vector_config)
+                             speed_sweep=sweep, vector_config=vector_config, current_only=current_only,
+                             fixed_hall_speed=(task == 'hall' and self.sequence.active and self.sequence.single_task is None))
         except Exception as exc:
             # The footer may be outside a short window. Show the rejected
             # start on the experiment page as well, without discarding data.
@@ -1940,7 +2117,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.move_confirm.set(False)
         self.live_points[task]=[];view=self.views[task];self.clear_charts(view);view['result'].set('正在采集…');view['status'].set('准备测量');view['progress']['value']=0
         self.nav_info.set(f"工件 {recipe['serial']}\n{recipe['motor_size']}\n0～{recipe['end_mm']:g} mm")
-        self.lock(True);self.refresh_records();self._stopwatch_start(task);self.job.start()
+        self.lock(True);self.refresh_records();self.job.start();self._stopwatch_start(task, self.job)
 
     def start_phase_hall(self, resume=False):
         """Start the compact, production-safe current/Hall experiment."""
@@ -1948,9 +2125,13 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             return
         if self.sequence.active and not self.sequence_starting:
             self.notify('统一流程正在进行，请使用顶部流程控制');return
+        if not self.sequence_starting:
+            return self.continue_experiment('phase_hall') if resume else self.remeasure_experiment('phase_hall')
         try:
+            if self.sequence.single_task != 'phase_hall' and not self._sequence_stage_params_ready('phase_hall'):
+                raise ValueError('当前工件霍尔位置表尚未通过板端组 10 回读核验')
             self._sequence_require_start_firmware('phase_hall')
-            if self.fault_latched:raise ValueError('停止或保存故障尚未解除，请检查并重新连接设备')
+            if self.fault_latched:raise ValueError(self._stop_status_message())
             recipe = self.recipe()
             validate_task(recipe, 'phase_hall')
             # Simulation has no physical zeroing step; establish its reference
@@ -1994,7 +2175,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 folder = self.session.resume('phase_hall')
             else:
                 self.session.set_origin(reference, axis)
-                folder = self.session.start('phase_hall')
+                folder = self.session.start('phase_hall', standalone=self.sequence.single_task == 'phase_hall')
                 self._sequence_measurement_started('phase_hall')
                 checkpoint = PhaseHallCheckpoint(folder,cfg,meta,context,self.simulate)
             self.phase_rows = checkpoint.rows
@@ -2041,8 +2222,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             self.nav_info.set(f"工件 {recipe['serial']}\n{recipe['motor_size']}\n电流对霍尔影响")
             self.lock(True)
             self.refresh_records()
-            self._stopwatch_start('phase_hall')
             job.start()
+            self._stopwatch_start('phase_hall', job)
         except Exception as exc:
             self.views['phase_hall']['status'].set('未开始测量 · '+str(exc))
             self.views['phase_hall']['result'].set('未启动原因：'+str(exc)+'\n已保存的实验数据仍保留。')
@@ -2360,8 +2541,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             self.alignment_job = job
             self.lock(True)
             self.can.alignment_temperature_monitor_enabled = False
-            self._stopwatch_start('elec_alignment')
             job.start()
+            self._stopwatch_start('elec_alignment', job)
         except Exception as exc:
             if self.alignment_job is not None and self.alignment_job.thread.ident is None:
                 self.alignment_job = None
@@ -2381,7 +2562,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if 'vector_table' in view:
             view['vector_tabs'].select(1)
             view['chart'].set_series([], empty_text='历史吸附实验没有往返测力曲线')
-            view['force_chart'].set_series([], empty_text='历史吸附实验没有同轮推力系数')
+            view['force_chart'].set_series([], empty_text='历史吸附实验无 B 扫参曲线')
         rows = getattr(self, 'alignment_rows', [])
         data = scale_alignment_fit(rows)
         points = [(x, y) for x, y, _ in data['sequence_points']]
@@ -2724,8 +2905,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             hall_partial=(job.task=='hall' and result.get('hall_partial_fit') is True)
             hall_missing=(job.task=='hall' and result.get('hall_missing_count',0)>0)
             sampling_short=(job.task=='hall' and result.get('sampling_coverage',{}).get('sufficient') is False)
-            v['status'].set(('数据不足 · 请降低速度重测' if sampling_short
-                             else '测量完成 · 霍尔位置表未生成' if hall_fit_failed
+            v['status'].set(('测量完成 · 霍尔位置表未生成' if hall_fit_failed
+                             else '数据不足 · 请降低速度重测' if sampling_short
                              else '测量完成 · 霍尔按有效点拟合（有缺点）' if hall_missing
                              else '测量完成 · 霍尔局部拟合' if hall_partial
                              else '推力系数待校正' if job.task == 'elec_alignment' and (result.get('force_compensation') or {}).get('state') == 'pending'
@@ -2734,16 +2915,20 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             text=self.result_text(job.task,result)
             v['result'].set(text);v['progress']['value']=100;self.draw_result(job.task,result)
             self.notify(TASKS[job.task]+(
-                '数据不足，已保留原始记录，请降低速度重测' if sampling_short
-                else '已完成，但霍尔位置表未生成' if hall_fit_failed
+                '已完成，但霍尔位置表未生成' if hall_fit_failed
+                else '数据不足，已保留原始记录，请降低速度重测' if sampling_short
                 else '已完成，霍尔仅完成局部拟合' if hall_partial
                 else '已完成，结果已自动保存'))
         else:
-            v['status'].set('已停止' if job.state=='stopped' else '测量失败')
+            point_pause = getattr(job,'checkpoint_pause',False)
+            v['status'].set('测点待复测 · 已保存断点' if point_pause else ('已停止' if job.state=='stopped' else '测量失败'))
             partial='\n'+job.result.get('summary','') if job.result and job.task=='thrust' else ''
             hint=('；排除故障并恢复工件零点后，可点击“从断点继续测量”'
                   if job.task=='hall' and job.state!='completed' else '')
-            v['result'].set(job.error+partial+'\n已采集记录保存在本项文件夹，可在查明原因后重测'+hint);self.notify(job.error)
+            detail = job.error+partial+'\n已采集记录保存在本项文件夹，可在查明原因后重测'+hint
+            if job.task == 'elec_alignment':
+                detail = job.error if point_pause else job.error+'\n有效测点已保留。可点击本项的“继续”恢复断点。'
+            v['result'].set(detail);self.notify(job.error)
         self.refresh_records()
         if job.task=='hall':
             self._refresh_compensated_vector_view()
@@ -2765,13 +2950,6 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                     '请按提示检查板端零点、磁栅读数与采样覆盖。',
                     parent=self)
 
-    def _workpiece_position_datum(self, recipe):
-        if self.simulate:
-            return dict(datum=getattr(self.engine, 'position_generation', 0x4C550001),
-                        zero_rad=0., node=recipe['motor_id'], reference_mm=self.positioning.reference_mm,
-                        axis_sign=self.positioning.axis_sign)
-        return getattr(self.bench, 'position_datum', None)
-
     def save_workpiece_lut(self):
         if self.busy or self.closing: return
         try:
@@ -2783,27 +2961,42 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             record = self.session.data['measurements'].get('hall') or {}
             folder = self.session.folder / record['folder']
             payload = json.loads((folder/'结果.json').read_text(encoding='utf-8-sig'))
-            if payload.get('host_adc_path'):
-                self.notify('本工件使用上位机双通道位置标定，当前固件仅支持一维位置表')
-                return
-            if (record.get('state') != 'completed' or payload.get('simulated') is not False
-                    or not payload.get('hall_quality_valid') or not payload.get('position_lut')
-                    or not payload.get('hall_fitted') or not same_origin_recipe(payload.get('recipe'), recipe)
+            if (payload.get('simulated') or not payload.get('hall_quality_valid')
+                    or not payload.get('hall_fitted') or payload.get('recipe',{}).get('serial') != recipe['serial']
                     or self.can.motor_id != recipe['motor_id'] or not self.workpiece_ready.get()):
                 raise ValueError('工件、节点或已验证的实测位置表不匹配')
             if not self.bench.running: raise ValueError('请连接台架并停稳后写入')
             client = self.can.client
-            table = payload['position_lut']
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.notify(str(exc));return
         def action():
             from bench_stepper import wait_stopped
+            table = alignment_hall_table(payload, recipe, folder, simulated=False)
             wait_stopped(self.bench.service)
             if self.can.client is not client: raise ValueError('CAN 连接已改变')
+            if table.get('alignment_range'):
+                check_hall_normalization(self.can, payload)
+                zero = self.can.position_info()
+                if zero.get('from_flash') != 1 or zero.get('datum') != table['datum']:
+                    raise ValueError('板端零点与局部位置表不匹配')
             actual = self.can.save_position_table(table)
+            if table.get('alignment_range'):
+                actual = dict(actual, alignment_range=table['alignment_range'], source_started=record.get('started'), simulated=False)
             save_json(folder/'位置补偿表写板回读.json', dict(actual, node=recipe['motor_id'], serial=recipe['serial']))
             return actual
-        self._background(action, lambda actual, error: self.notify(error or f"板端已保存并回读 {actual['count']} 个位置节点"))
+        def done(actual, error):
+            if error:
+                self.notify(error)
+                return
+            message = f"板端已保存并回读 {actual['count']} 个位置节点"
+            if actual.get('alignment_range'):
+                start, end = actual['alignment_range']['stroke_mm']
+                message += f'，有效行程 {start:g} 至 {end:g} mm'
+                from prod_stage_flash import save_observations
+                save_observations(self.session, {'hall': ('✓ 局部位置表 Flash 回读一致', message)})
+                self._sync_workpiece_flash()
+            self.notify(message)
+        self._background(action, done)
 
     def result_text(self,task,result):
         if task == 'hall' and hasattr(self, '_manual_force_generation'):
@@ -2813,9 +3006,17 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             text += '\n'+force_alignment_caption(result['force'])
         elif task == 'hall' and result.get('force'):
             text += '\n当前显示按原始位置配对的齿槽力与摩擦力。'
+        if task == 'hall' and result.get('host_adc_path'):
+            text += '\n行程末端回折，已使用上位机 Sin/Cos 双通道位置表。'
         if task=='hall' and result.get('position_lut'):
             table = result['position_lut']
-            text += f"\n0.1 mm 位置表 · {len(table['offset_um'])} 点 · 板端零角 {table['zero_rad']:.8g} rad"
+            n_pts = len(table['offset_um'])
+            if 'codes' in table:
+                text += f"\n板端位置表 · 每 0.1 mm 一个节点，每点 1 字节 · {n_pts} 点 · 板端零角 {table['zero_rad']:.8g} rad"
+            elif 'delta_um' in table:
+                text += f"\n0.1 mm 差分位置表 · 首点 int16 + int8 差分 · {n_pts} 点（载荷 {n_pts + 1} B）· 板端零角 {table['zero_rad']:.8g} rad"
+            else:
+                text += f"\n0.1 mm 位置表 · {n_pts} 点 · 板端零角 {table['zero_rad']:.8g} rad"
         if task=='hall' and result.get('firmware_coefficients'):
             parameters=list(result['firmware_coefficients'].items())
             text+='\n工件坐标六参数：'+ '  '.join(f'{k}={x:.10g}' for k,x in parameters[:3])
@@ -2933,8 +3134,12 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         self.draw_thrust_force_chart(positions)
 
     def draw_result(self,task,result):
+        if task == 'thrust_scan':
+            from prod_vector_view import draw_thrust_scan_result
+            draw_thrust_scan_result(self, result)
+            return
         if task == 'elec_alignment':
-            if result.get('calibration_schema') == 'force_peak_vector_v1':
+            if result.get('calibration_schema') in VECTOR_SCHEMAS:
                 from prod_vector_view import draw_vector_result
                 draw_vector_result(self, result)
             else:
@@ -2946,23 +3151,34 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         chart=self.views[task]['chart'];series=[];xlabel='位置 / mm';ylabel='力 / N'
         if task=='hall':
             from prod_calibration import reference_hall_result
+            from prod_report import _hall_segmented_curves
             result=self._hall_result_for_display(result)
             result=reference_hall_result(result)
             ylabel='误差 / mm';s=result.get('series',dict(direction=[],position_mm=[],raw_mm=[],corrected_mm=[]))
             fitted=s.get('fit_mask',[True]*len(s.get('direction',[])))
             recipe = self.session.recipe_for(task) if getattr(self, 'session', None) else None
             speed = hall_result_speed(result, recipe)
-            palette = speed_palette(speed)
-            for d,label,color in [('outbound','去程',palette.force),('return','回程',palette.contrast)]:
-                corrected_label = '修正后（局部）' if result.get('hall_partial_fit') else '修正后'
-                for key,suffix,dash in [('raw_mm','修正前',(6, 3)),('corrected_mm',corrected_label,None)]:
-                    series.append(dict(name=label+suffix,color=color,dash=dash,
-                        points=[(x,y-x) for direction,x,y,use in zip(s['direction'],s['position_mm'],s[key],fitted)
-                                if direction==d and (key=='raw_mm' or use)]))
+            corrected_label = '修正后（局部）' if result.get('hall_partial_fit') else '修正后'
+            for d, label, before_color, after_color in (
+                ('outbound', '去程', '#d97706', '#1d4ed8'),
+                ('return', '回程', '#e11d48', '#0f766e'),
+            ):
+                xs, before_err, after_err = _hall_segmented_curves(s, d, fitted)
+                series.append(dict(
+                    name=label + '修正前', color=before_color, dash=(6, 3), radius=0, preserve_order=True,
+                    points=list(zip(xs, before_err)),
+                ))
+                series.append(dict(
+                    name=label + corrected_label, color=after_color, dash=None, radius=0, preserve_order=True,
+                    points=list(zip(xs, after_err)),
+                ))
         elif task=='force':
+            from prod_force_alignment import display_force_segments
+            from prod_force_speed_comparison import chart_pair_points
+            segments = display_force_segments(result)
             color = speed_palette(hall_result_speed(result)).force
             for key,label,dash in [('cogging_force_N','齿槽力',None),('friction_force_N','摩擦力',(6, 3))]:
-                series.append(dict(name=label,color=color,dash=dash,points=[(r['target_stroke_mm'],r[key]) for r in result['pairs'] if r['status']=='已配对']))
+                series.append(dict(name=label,color=color,dash=dash,points=chart_pair_points(segments, key)))
         else:
             points = []
             review = []
@@ -3042,13 +3258,17 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
     def clear_charts(self,view):
         chart=view['chart']
         if 'vector_table' in view:
+            from prod_vector_view import configure_angle_view
+            configure_angle_view(view)
             view['angle_chart'].clear()
             view['residual_chart'].set_series([], empty_text='尚无电角度拟合残差')
             view['chart'].set_series([], empty_text='等待往返测力数据')
-            view['force_chart'].set_series([], empty_text='等待八位置推力系数')
+            view['force_chart'].set_series([], empty_text='等待 B 扫参净推力')
             view['vector_formula'].set('')
-            table = view['vector_table']
-            table.delete(*table.get_children())
+        for key in ('vector_table', 'peak_table'):
+            table = view.get(key)
+            if table is not None:
+                table.delete(*table.get_children())
         if hasattr(chart, 'clear'):
             chart.clear()
         else:
@@ -3068,6 +3288,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
 
     def refresh_records(self):
         if not hasattr(self,'records'):return
+        self._sync_workpiece_flash()
         self.records.delete(*self.records.get_children())
         names={'running':'测量中','completed':'已完成','stopped':'已停止','failed':'失败'}
         titles={**TASKS,**{k:v for k,v in LEGACY_TASKS.items() if self.session and k in self.session.data['measurements']}}
@@ -3129,6 +3350,13 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                         self.notify(message)
                     except Exception:
                         self.move_status.set(message)
+            elif kind == 'position_datum':
+                self.zero_flash_receipt = value
+                self.sequence_elec_flash = None
+                self.session.data.update(position_datum=value, zero_unification=value)
+                self.session.data['measurements']['hall']['position_datum'] = value
+                self.session.save()
+                self._set_flash_verify('zero', 'done', '已在工件磁栅零点重新核对板端组 7')
             elif kind=='force_pass':
                 self._live_force_speed=value['speed']
                 self.live_points['hall']=[]
@@ -3136,6 +3364,10 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             elif kind=='progress':
                 v=self.views[value['task']];v['status'].set(value['message'])
                 if value['total']:v['progress']['value']=100*value['current']/value['total']
+            elif kind == 'kb_curve':
+                from prod_vector_view import accept_kb_curve
+                self._kb_live_generation = self._measurement_view_generation
+                accept_kb_curve(self.views['elec_alignment'], value)
             elif kind=='point':
                 row = dict(value['row'])
                 if value['task'] == 'thrust':
@@ -3149,14 +3381,29 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 rows=self.live_points.setdefault(value['task'],[]);rows.append(row)
                 if value['task']=='hall':
                     hall_preview_generation=self._measurement_view_generation
-                elif value['task']=='elec_alignment':
+                elif value['task']=='thrust_scan':
                     now = time.monotonic()
                     if now-self.vector_last_draw >= .5:
                         self.vector_last_draw = now
-                        from prod_vector_view import draw_force
-                        view = self.views['elec_alignment']
-                        draw_force(view['chart'], rows)
-                        view['progress']['value'] = 100*(row['scan_id']-1)/16
+                        from prod_vector_view import draw_thrust_scan_live
+                        from prod_vector_scan import THRUST_ANGLES
+                        view = self.views['thrust_scan']
+                        draw_thrust_scan_live(view['chart'], rows)
+                        if row.get('scan_id'):
+                            view['progress']['value'] = 100*(row['scan_id']-1)/(2*len(THRUST_ANGLES))
+                elif value['task']=='elec_alignment':
+                    if row.get('kind') == 'kb_scan':
+                        self._kb_live_generation = None
+                        from prod_vector_view import draw_kb_sweep_live
+                        draw_kb_sweep_live(self, row)
+                    else:
+                        now = time.monotonic()
+                        if now-self.vector_last_draw >= .5:
+                            self.vector_last_draw = now
+                            from prod_vector_view import draw_force
+                            view = self.views['elec_alignment']
+                            draw_force(view['chart'], rows)
+                            view['progress']['value'] = 100*(row['scan_id']-1)/16
                 elif value['task']=='thrust':
                     self.draw_thrust_curve(rows)
             elif kind=='phase_status':
@@ -3221,6 +3468,15 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                     message='自动定位完成处理异常：'+str(exc)
                     self.move_status.set(message)
                     self.notify(message)
+        if getattr(self, '_kb_live_generation', None) is not None:
+            view = self.views['elec_alignment']
+            if (self._kb_live_generation == self._measurement_view_generation and self.job is not None
+                    and self.job.task == 'elec_alignment' and not getattr(self.job, 'ui_finished', False)):
+                from prod_vector_view import paint_kb_curve
+                paint_kb_curve(view)
+            else:
+                self._kb_live_generation = None
+                view.pop('kb_preview', None)
         # Coalesce incoming phase points; an empty poll still paints the last point
         # before the power-off interval between positions.
         if self._phase_plot_dirty and time.monotonic() - self.phase_last_draw_at >= .25:
@@ -3295,8 +3551,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if self.destroyed:return
         try:
             self._refresh_devices()
-            if self.job is not None and self.job.task == 'elec_alignment':
-                rows = self.live_points.get('elec_alignment', ())
+            if self.job is not None and self.job.task in ('elec_alignment','thrust_scan'):
+                rows = self.live_points.get(self.job.task, ())
                 if rows:
                     latest = rows[-1]
                     self.iq_caption.set('矢量电流 · A')
@@ -3542,6 +3798,15 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         else:self.notify('本工件尚未开始该项测量')
 
     def _show_report_file(self, path, *, anchor=''):
+        session = self.session
+        if (session is not None and session.layout == 2 and Path(path).parent == session.report_path().parent
+                and Path(path).name in ('测试报告.html', '含实验1判定_测试报告.html')):
+            try:
+                from prod_report import refresh_local_flash_report
+                self._sync_workpiece_flash()
+                refresh_local_flash_report(path, session.folder, session.data)
+            except (OSError, ValueError) as exc:
+                self.notify('刷新工件报告回读状态失败。'+str(exc))
         if not anchor:
             self.open_path(path)
             return

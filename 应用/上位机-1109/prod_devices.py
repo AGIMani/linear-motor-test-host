@@ -134,7 +134,7 @@ class BenchLink:
         service = self.service
         if not self.running:
             raise DeviceError('台架三设备当前未连接，无法核验步进停止')
-        motor = wait_stopped(service)
+        wait_stopped(service, allow_disabled=True)
         samples = self.snapshot()
         now = time.monotonic()
         for role, name in (('stepper', '步进'), ('scale', '磁栅'), ('force', '测力')):
@@ -143,8 +143,15 @@ class BenchLink:
                 raise DeviceError(name + '回读过期，等待新数据后可再测')
         if self.service is not service or not self.running:
             raise DeviceError('核验期间台架连接已改变')
-        if motor.alarm or service.protection_error:
-            raise DeviceError(f'台架保护仍有效：{service.protection_error or motor.alarm}')
+        motor = samples['stepper']
+        if motor.alarm:
+            raise DeviceError(f'步进驱动器报警 {motor.alarm} (0x{motor.alarm:04X})')
+        if motor.state == 1:
+            raise DeviceError('步进驱动器未使能，请检查驱动器状态')
+        if motor.state != 2 or not math.isfinite(motor.speed_rps) or abs(motor.speed_rps) > .01:
+            raise DeviceError('步进尚未停稳，请等待新的停止反馈')
+        if service.protection_error:
+            raise DeviceError(str(service.protection_error))
 
     def live_text(self) -> str:
         try:
@@ -168,7 +175,10 @@ class BenchLink:
         """清除步进驱动器的报警 / 警告，返回清除前后的报警码。"""
         if not self.running:
             raise DeviceError("台架未连接")
-        before = self.snapshot()["stepper"].alarm
+        motor = self.snapshot().get('stepper')
+        if motor is None:
+            raise DeviceError('尚未收到步进驱动器反馈')
+        before = motor.alarm
         try:
             after = self.service.clear_alarm()
         except Exception as exc:
@@ -814,7 +824,8 @@ class CanLink(PositionCalibrationLink):
         return proof
 
     def disable_for_ota(self, timeout=3., limit_A=.05, require_pwm=False, *, release_session=True,
-                        retry_off_interval_s=None, allow_legacy_pre_ota=False, expected_connection=None):
+                        retry_off_interval_s=None, allow_legacy_pre_ota=False, expected_connection=None,
+                        thermal_pause=False):
         """Disable software output and verify fresh feedback before/after OTA.
 
         This does not disconnect the shared power supply and does not attest to
@@ -845,6 +856,8 @@ class CanLink(PositionCalibrationLink):
             raise ValueError('allow_legacy_pre_ota 必须为布尔值')
         if require_pwm and allow_legacy_pre_ota:
             raise ValueError('烧录后或运行期的严格关断检查不能启用旧固件升级兼容')
+        if thermal_pause and (not require_pwm or release_session or expected_connection is None):
+            raise ValueError('温度保护停机回读需要本轮 CAN 会话以及 PWC1 关断反馈')
         if not self._ota_safe_lock.acquire(blocking=False):
             raise DeviceError('输出关断检查仍在进行')
         try:
@@ -928,10 +941,12 @@ class CanLink(PositionCalibrationLink):
                     try:
                         if pwm is None or not sent < pwm.t <= now or not 0 <= now-pwm.t < .5:
                             raise ValueError('尚未收到关闭输出后的新鲜 PWC1 关断回读')
-                        if pwm.fault_flags:
+                        if pwm.fault_flags and not (thermal_pause and pwm.fault_flags == 2):
                             from bench_phase_pwm import pwm_fault_names
                             description = '、'.join(pwm_fault_names(pwm.fault_flags)) or '未知故障'
                             message = f'Motor {node} 的 PWC1 仍报告故障：0x{pwm.fault_flags:X}（{description}）'
+                            if thermal_pause:
+                                raise BoardProtectionError(message)
                             if expected_connection is not None and pwm.fault_flags & 1:
                                 raise BoardProtectionError(
                                     f'{message}。板端回读 Ia={pwm.ia_A:.3f} A、Ib={pwm.ib_A:.3f} A，'
@@ -951,6 +966,9 @@ class CanLink(PositionCalibrationLink):
                         pwm_evidence = dict(t=pwm.t, sample_seq=pwm.sample_seq, active=pwm.active, ccr=list(pwm.ccr),
                             off_mask=pwm.off_mask, position_loop=pwm.position_loop,
                             current_loop=pwm.current_loop, ia_A=pwm.ia_A, ib_A=pwm.ib_A)
+                        if thermal_pause:
+                            pwm_evidence.update(fault_flags=pwm.fault_flags, last_fault_flags=pwm.last_fault_flags,
+                                fault_sequence=pwm.fault_sequence if pwm.fault_history_present else None)
                         pwm_ready = True
                     except (AttributeError, TypeError, ValueError) as exc:
                         reason = str(exc)
@@ -964,7 +982,7 @@ class CanLink(PositionCalibrationLink):
                                 shutdown_sent_at=sent, limit_A=limit_A, tlm=currents,
                                 shutdown_first_sent_at=first_sent, shutdown_attempts=attempts,
                                 pwm_required=bool(pwm_required), pwm=pwm_evidence,
-                                ota_precheck_passed=True, legacy_pre_ota=legacy_used,
+                                ota_precheck_passed=not thermal_pause, legacy_pre_ota=legacy_used,
                                 phase_currents_verified=phases_verified,
                                 output_disabled_verified=phases_verified, power_supply_disconnected=False,
                                 scope=scope)

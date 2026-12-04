@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
+from prod_calibration import read_csv
 from prod_force_alignment import ALGORITHM
 from prod_force_sweep import PASS, PLAN, REFERENCE, load_plan, read
 from prod_vector_analysis import analyze_vector_scan
@@ -47,16 +48,119 @@ def _number(value, name):
     return n
 
 
-def read_vector_capture(vector_folder):
-    from prod_vector_resume import read_points
+def vector_point_sources(raw, config):
+    """Include separately acquired supplements only after confirmed shutdown, with identical coordinates."""
+    yield raw/'points.csv'
+    for directory in sorted(raw.glob('电流补测_*')):
+        if not (directory/'result.json').is_file():
+            continue
+        receipt = read(directory/'result.json')
+        if receipt.get('state') != 'completed' or not all(receipt.get(k) is True for k in ('stop_confirmed','shutdown_confirmed')):
+            continue
+        metadata = read(directory/'config.json')
+        if bool(metadata.get('simulated')) != bool(read(raw/'config.json').get('simulated')):
+            raise ValueError('电流补测记录与原测量的实机或模拟模式不同')
+        extra = metadata['config']
+        selected = extra['retest_angles']
+        ids = [2*i+k for i,a in enumerate(config['angles_deg']) if a in selected for k in (1,2)]
+        if (not ids or receipt['complete_scans'] != ids or not extra.get('current_attempt_base')
+                or any(extra.get(k) != config.get(k) for k in
+                       ('node','angles_deg','start_mm','end_mm','pwm','scale_zero_absolute_mm','scale_coordinate_sign',
+                        'speed_mm_s','actual_speed_mm_s'))):
+            raise ValueError('电流补测的坐标、扫描参数或往返记录与原测量不一致')
+        yield directory/'points.csv'
+
+
+def _read_thrust_capture(vector_folder, effective):
     folder = Path(vector_folder)/'自动往返原始数据'
+    config = read(folder/'config.json')['config']
+    capture = read(folder/'result.json')
+    from prod_vector_scan import THRUST_ANGLES
+    if config.get('experiment') != 'thrust_scan' or tuple(config.get('angles_deg') or ()) != THRUST_ANGLES:
+        raise ValueError('原始记录不属于当前四角度推力系数实验；其他角度计划可查看历史报告')
+    if (capture.get('state') != 'completed' or capture.get('shutdown_confirmed') is not True
+            or capture.get('stop_confirmed') is not True or
+            sorted(capture.get('complete_scans', [])) != list(range(1, 2 * len(THRUST_ANGLES) + 1))):
+        raise ValueError('固定矢量采集缺少完整的往返或停稳、关断确认')
+    rows = []
+    for source in vector_point_sources(folder, config):
+        batch = read_csv(source)
+        # Older captures recorded the error but left its interval blank.
+        need_gap = [r for r in batch if not r.get('current_A') and not r.get('pwm_gap_ms') and r.get('force_t')]
+        from prod_vector_resume import acquisition_groups
+        for part, missing in acquisition_groups(source.parent, need_gap):
+            pwm = part/'raw_pwm.csv'
+            if not pwm.is_file():
+                continue
+            from bench_current_retest import adc_timestamps
+            times = adc_timestamps(pwm)
+            for r in missing:
+                i = bisect_left(times, float(r['force_t']))
+                if 0 < i < len(times):
+                    r['pwm_gap_ms'] = (times[i]-times[i-1])*1000
+        for row in batch:
+            if source.parent != folder and int(row.get('current_attempt') or 0) < 1:
+                raise ValueError('独立补测数据缺少补测轮次')
+            row['source_run'] = row.get('capture_part') or source.parent.name
+            rows.append(row)
+    for row in rows:
+        for key in ('valid', 'valid_pair', 'cruise', 'pwm_valid_pair'):
+            row[key] = str(row.get(key, '')).lower() in ('true', '1')
+        for key in ('absolute_position_mm', 'position_mm', 'net_force_N', 'current_A',
+                    'theta_i_deg', 'force_std_N', 'command_deg', 'force_N', 'alpha_A', 'beta_A', 'temperature_C', 'force_t'):
+            val = row.get(key)
+            row[key] = float(val) if val not in ('', None) else None
+        for key in ('scan_id', 'point_index'):
+            row[key] = int(row[key])
+    if effective:
+        from bench_current_retest import resolve_currents, position_tolerance
+        rows, _ = resolve_currents(rows, position_tolerance(config))
+    return rows, config, capture['complete_scans']
+
+
+def read_vector_capture(vector_folder, *, thrust_scan=False, effective=True):
+    if thrust_scan:
+        return _read_thrust_capture(vector_folder, effective)
+    from prod_angle_resume import capture_dir
+    folder = capture_dir(vector_folder)
     config = read(folder/'config.json')['config']
     capture = read(folder/'result.json')
     if (capture.get('state') != 'completed' or capture.get('shutdown_confirmed') is not True
             or capture.get('stop_confirmed') is not True or
             sorted(capture.get('complete_scans', [])) != list(range(1, 17))):
         raise ValueError('电角度采集缺少完整的八矢量往返或停稳、关断确认')
-    return read_points(folder/'points.csv'), config, capture['complete_scans']
+    rows = read_csv(folder/'points.csv')
+    for row in rows:
+        for key in ('valid', 'valid_pair', 'cruise', 'pwm_valid_pair'):
+            row[key] = str(row.get(key, '')).lower() in ('true', '1')
+        for key in ('absolute_position_mm', 'position_mm', 'net_force_N', 'current_A',
+                    'theta_i_deg', 'force_std_N', 'command_deg', 'force_N'):
+            val = row.get(key)
+            row[key] = float(val) if val not in ('', None) else None
+        for key in ('scan_id', 'point_index'):
+            row[key] = int(row[key])
+    return rows, config, capture['complete_scans']
+
+
+def pending_current_record(session, task):
+    from bench_current_retest import resolve_currents, position_tolerance
+    if session is None or task != 'thrust_scan':
+        raise ValueError('请先恢复需要补测电流的工件记录')
+    record = session.data['measurements'].get(task) or {}
+    if not record.get('folder'):
+        raise ValueError('所选工件没有本项的往返采集记录')
+    folder = session.folder/record['folder']
+    rows, cfg, _ = read_vector_capture(folder, thrust_scan=task == 'thrust_scan', effective=False)
+    outstanding = resolve_currents(rows, position_tolerance(cfg))[1]['pending']
+    if task == 'thrust_scan':
+        from bench_force_coverage import force_coverage, pending_force_angles
+        _, intervals = force_coverage(rows, cfg, cfg['angles_deg'])
+        outstanding += len(pending_force_angles(intervals))
+    previous_audit = (record.get('result') or {}).get('current_retest') or {}
+    if (not outstanding and not previous_audit.get('pending') and not record.get('current_retest_active')
+            and not (record.get('result') or {}).get('force_retest_angles')):
+        raise ValueError('本次记录的力和电流均已测齐' if task == 'thrust_scan' else '本次记录的电流均已测齐')
+    return folder, record
 
 
 def _same_workpiece(first, second):

@@ -277,6 +277,7 @@ def analyze_vector_scan(rows, config, complete_scans, *, position_allowed=None):
 
 def report_plot_models(folder, result):
     """Reconstruct the report's figures from the same saved curves on regeneration."""
+    from prod_angle_resume import capture_dir
     from prod_vector_compensation import read_vector_capture
     import csv
     corrected = folder/'校正扫描力.csv'
@@ -292,7 +293,7 @@ def report_plot_models(folder, result):
                                      kind='excited', valid=True))
                 except (ValueError, TypeError, KeyError):
                     continue
-    elif not applied and (folder/'自动往返原始数据'/'points.csv').is_file():
+    elif not applied and (capture_dir(folder)/'points.csv').is_file():
         try:
             rows, _, _ = read_vector_capture(folder)
         except (ValueError, TypeError, KeyError, OSError):
@@ -306,6 +307,7 @@ def _export_plots(folder, result, simulated, rows, *, models_only=False):
     from matplotlib import rc_context
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from prod_fixed_angle import FIGURE, SCHEMA as FIXED
     from prod_report import vector_force_caption
     from prod_vector_angle_plot import make_angle_figure, save_angle_plot
     from prod_report_plot_data import figure_model
@@ -335,16 +337,17 @@ def _export_plots(folder, result, simulated, rows, *, models_only=False):
     with rc_context({'font.sans-serif':['Microsoft YaHei','SimHei','DejaVu Sans'],
                      'axes.unicode_minus':False}):
         fit = result.get('fit') or {}
+        fixed = result.get('calibration_schema') == FIXED
         if models_only:
             angle = make_angle_figure(result, simulated=simulated)
-            models['电角度标定_磁栅'] = figure_model(angle)
+            models[FIGURE if fixed else '电角度标定_磁栅'] = figure_model(angle)
             angle.clear()
         else:
             save_angle_plot(folder, result, simulated=simulated)
         fig = figure((9, 4))
         residual = fig.subplots()
-        residual.set(title=prefix+'电角度拟合残差 · '+caption,
-                     xlabel='相对磁栅位置 / mm', ylabel='拟合残差 / °')
+        residual.set(title=prefix+'定点负向力峰的角度残差' if fixed else prefix+'电角度拟合残差 · '+caption,
+                     xlabel='查表补偿后的霍尔位置 / mm' if fixed else '相对磁栅位置 / mm', ylabel='拟合残差 / °')
         points = fit.get('points_detail') or fit.get('diagnostic_points') or []
         if points:
             residual.scatter([p['position_mm'] for p in points], [p['residual_deg'] for p in points],

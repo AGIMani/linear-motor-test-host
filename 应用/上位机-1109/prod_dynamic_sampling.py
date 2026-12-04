@@ -110,8 +110,8 @@ def available_speed(mechanics, endpoints, report=None):
 
 def require_speed(selected, maximum):
     if max(selected['requested_mm_s'], selected['actual_mm_s']) > maximum+1e-9:
-        raise ValueError(f"当前每 0.3 mm 采样的可调上限为 {maximum:g} mm/s（含通信余量）；"
-                         '请降低速度后重新测量。机械最高速度不代表测力采样速度。')
+        raise ValueError(f"预设指令 {selected['actual_mm_s']:g} mm/s 超出本轮每 0.3 mm 采样的估算上限 "
+                         f"{maximum:g} mm/s，请检查测力计与磁栅通信后重试。")
 
 
 def measure_capacity(service, check, count=32):
@@ -145,7 +145,6 @@ def measure_capacity(service, check, count=32):
 
 
 def coverage(force_rows, expected, force_result, hall_result):
-    planned = 2*expected
     from prod_analysis import located_force
     by_leg = {direction:sum(located_force(row)
                                for row in force_rows if row.get('direction') == direction)
@@ -158,6 +157,11 @@ def coverage(force_rows, expected, force_result, hall_result):
     if hall_count is None:
         saved_count = (hall_result.get('sampling_coverage') or {}).get('hall_recorded')
         hall_count = saved_count if saved_count is not None else len(hall_result.get('series', {}).get('position_mm', []))
+    return coverage_from_counts(by_leg, expected, pairs, pair_denominator, hall_count)
+
+
+def coverage_from_counts(by_leg, expected, pairs, pair_denominator, hall_count):
+    planned = 2*expected
     okay = (expected > 0 and all(v/expected >= MIN_COVERAGE for v in by_leg.values())
             and pairs/pair_denominator >= MIN_COVERAGE
             and MIN_COVERAGE <= hall_count/max(1, planned) <= 1)

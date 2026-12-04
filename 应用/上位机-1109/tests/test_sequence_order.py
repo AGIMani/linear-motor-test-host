@@ -1,4 +1,4 @@
-"""Sequence and saved-result checks for the three automatic production nodes."""
+"""Sequence and saved-result checks for the four automatic production nodes."""
 import copy
 import json
 from pathlib import Path
@@ -16,9 +16,9 @@ from prod_sequence import AUTO_TASKS, ORDER, SequenceController
 
 
 class SequenceOrderTests(unittest.TestCase):
-    def test_three_automatic_nodes_finish_in_order(self):
+    def test_four_automatic_nodes_finish_in_order(self):
         flow = SequenceController()
-        self.assertEqual(ORDER, ('hall', 'elec_alignment', 'phase_hall'))
+        self.assertEqual(ORDER, ('hall', 'phase_hall', 'elec_alignment', 'thrust_scan'))
         self.assertEqual(AUTO_TASKS, ORDER)
         self.assertEqual(flow.start(), 'start_next')
         for task in ORDER:
@@ -39,9 +39,9 @@ class SequenceOrderTests(unittest.TestCase):
         for task in ORDER[1:]:
             with self.assertRaisesRegex(ValueError, '前序'):
                 flow.continue_at(task)
-        flow.continue_at('elec_alignment', completed={'hall'})
-        flow.finish('elec_alignment', 'completed', token=flow.begin_task())
-        self.assertEqual(flow.current, 'phase_hall')
+        flow.continue_at('phase_hall', completed={'hall'})
+        flow.finish('phase_hall', 'completed', token=flow.begin_task())
+        self.assertEqual(flow.current, 'elec_alignment')
         self.assertNotIn('thrust', flow.states)
 
     def test_stale_terminal_event_is_ignored_even_if_node_is_reused(self):
@@ -54,23 +54,23 @@ class SequenceOrderTests(unittest.TestCase):
         self.assertGreater(fresh, stale)
         self.assertEqual(flow.finish('hall', 'completed', token=stale), 'ignore')
         self.assertEqual(flow.finish('hall', 'completed', token=fresh), 'start_next')
-        self.assertEqual(flow.current, 'elec_alignment')
+        self.assertEqual(flow.current, 'phase_hall')
 
     def test_protection_and_missing_exports_stop_at_first_node(self):
         for state, ready in [('failed', True), ('completed', False)]:
             flow = SequenceController()
             flow.start()
             self.assertEqual(flow.finish(ORDER[0], state, ready=ready, retryable=False, token=flow.begin_task()), 'error')
-            self.assertEqual((flow.current, flow.states['elec_alignment']), (ORDER[0], 'pending'))
+            self.assertEqual((flow.current, flow.states['phase_hall']), (ORDER[0], 'pending'))
             self.assertEqual(flow.retry_current(restart=True), 'start_next')
 
     def test_retryable_final_stage_retains_its_retry_budget(self):
         flow = SequenceController(max_retries=1)
-        flow.continue_at('phase_hall', completed=ORDER[:2])
-        self.assertEqual(flow.finish('phase_hall', 'failed', token=flow.begin_task()), 'retry')
-        self.assertEqual(flow.finish('phase_hall', 'failed', token=flow.begin_task()), 'error')
+        flow.continue_at('thrust_scan', completed=ORDER[:-1])
+        self.assertEqual(flow.finish('thrust_scan', 'failed', token=flow.begin_task()), 'retry')
+        self.assertEqual(flow.finish('thrust_scan', 'failed', token=flow.begin_task()), 'error')
         self.assertEqual(flow.retry_current(restart=True), 'start_next')
-        self.assertEqual(flow.retries['phase_hall'], 0)
+        self.assertEqual(flow.retries['thrust_scan'], 0)
 
 
 class ContinueOrderTests(unittest.TestCase):
@@ -89,7 +89,7 @@ class ContinueOrderTests(unittest.TestCase):
                 prepare_continue(None,self.recipe,task,True)
             self.assertFalse(prepare_continue(None,self.recipe,task,True,single=True)['resume'])
 
-    def test_old_completed_attraction_round_cannot_unlock_next_node(self):
+    def test_old_completed_attraction_round_is_rejected_as_completed_alignment(self):
         with tempfile.TemporaryDirectory() as root:
             session = self.session(root)
             category = CATEGORY['elec_alignment']
@@ -98,7 +98,9 @@ class ContinueOrderTests(unittest.TestCase):
             (path/'结果.json').write_text(json.dumps(dict(calibration_schema='scale_electrical_alignment_v1')), encoding='utf8')
             session.data['measurements']['elec_alignment'] = dict(state='completed',folder=category,latest_round='历史轮次')
             with self.assertRaises(ValueError):
-                prepare_continue(session,self.recipe,'phase_hall',True)
+                prepare_continue(session,self.recipe,'elec_alignment',True,single=True)
+            with self.assertRaises(ValueError):
+                prepare_continue(session,self.recipe,'elec_alignment',True)
 
     def test_saved_exports_validated_for_each_reused_node(self):
         with tempfile.TemporaryDirectory() as root:

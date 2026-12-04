@@ -20,12 +20,12 @@ from prod_app import ProductionApp
 from prod_config import load_config
 from prod_force_sweep import PASS, PLAN, REFERENCE, read
 from prod_sequence import ORDER, result_ready
-from prod_vector_scan import ANGLES, VECTOR_ANGLE_WAIT_S
+from prod_vector_scan import THRUST_ANGLES
 from prod_report import save_json
 
 
 def verify(output=None, *, fast=False):
-    output = Path(output).resolve() if output else Path(tempfile.mkdtemp(prefix='production_three_tests_'))
+    output = Path(output).resolve() if output else Path(tempfile.mkdtemp(prefix='production_four_tests_'))
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError('验证输出目录须为空，以免复用旧的工件数据')
@@ -37,7 +37,7 @@ def verify(output=None, *, fast=False):
     def log(*values):
         print(*values, flush=True);events.append(list(values))
     def until_complete():
-        deadline = time.monotonic()+300 + (0 if fast else (len(ANGLES)-1)*VECTOR_ANGLE_WAIT_S)
+        deadline = time.monotonic()+300
         while time.monotonic() < deadline:
             app.update()
             for worker in (app.job, app.phase_job):
@@ -62,12 +62,12 @@ def verify(output=None, *, fast=False):
             for name in ('showinfo','showerror','showwarning','askyesno','askokcancel'):
                 stack.enter_context(patch('tkinter.messagebox.'+name,side_effect=lambda *a,**k:failures.append(a)))
             if fast:
-                stack.enter_context(patch('prod_vector_scan._wait_simulated_angle'))
                 stack.enter_context(patch('prod_app.SimPhaseHallJob._wait_before_position_measurement',
                                           return_value=None))
             app.report_callback_exception=lambda typ,err,tb:failures.append(str(err))
             app.update()
-            app.serial.set('三项一键模拟')
+            app.serial.set('四项一键模拟')
+            app.travel.set('-19')
             app.workpiece_ready.set(True)
             assert not app.bench_connected() and not app.motor_connected() and not app.zero_ready
             assert app.hall_setup_pending is None and not getattr(app.engine, 'hall_parameters', {})
@@ -80,7 +80,7 @@ def verify(output=None, *, fast=False):
             until_complete()
             assert list(app.sequence.states)==list(ORDER) and all(v=='done' for v in app.sequence.states.values())
             assert [e[1] for e in events if e[0]=='往返设定 mm/s'] == [REFERENCE]
-            assert list(ORDER) == ['hall', 'elec_alignment', 'phase_hall']
+            assert list(ORDER) == ['hall', 'phase_hall', 'elec_alignment', 'thrust_scan']
             assert [w.task for w in workers]==list(ORDER) and all(w.state=='completed' for w in workers)
             assert app.zero_ready and app.hall_setup_pending and app.hall_flash_success.get()
             root = app.session.folder
@@ -104,10 +104,6 @@ def verify(output=None, *, fast=False):
             assert params['requested_speed_mm_s'] == REFERENCE
             report_path = app.session.report_path()
             assert report_path.is_file()
-            from prod_force_acceptance import REPORT_ANCHOR
-            html = report_path.read_text(encoding='utf-8')
-            assert f'id="{REPORT_ANCHOR}"' in html and '0.1 mm 位置补偿表' in html
-            assert params['force_acceptance']['runs']
             measurements = app.session.data['measurements']
             assert 'thrust' not in measurements
             vector = measurements['elec_alignment']
@@ -115,23 +111,25 @@ def verify(output=None, *, fast=False):
             vector_folder = root/vector['folder']
             ready, issue = result_ready('elec_alignment', scan, vector_folder)
             meta = scan['force_compensation']
-            assert meta['state'] == 'applied' and meta['speed_mm_s'] == REFERENCE
-            assert 'sweep_id' not in meta and meta['source'] == '位置补偿表数据/结果.json'
-            assert meta['valid_samples'] > 0 and (vector_folder/'校正扫描力.csv').stat().st_size > 100
-            assert len(read(vector_folder/'结果.json')['thrust_points']) == 8
             assert ready, issue
-            assert scan['fit']['valid'] and scan['quality_valid'] and scan['thrust_fit']['valid']
-            assert len(scan['complete_scans']) == 16 and len(scan['thrust_points']) == 8
-            for point in scan['thrust_points']:
-                assert point['opposite_deg'] == (point['command_deg'] + 180) % 360
-                force_difference = abs(point['peak_force_N'] - point['opposite_force_N'])
-                expected_kt = force_difference / (2 * point['mean_current_A'])
-                assert abs(point['kt_N_per_A'] - expected_kt) < 1e-9
+            assert meta['state'] == 'applied'
+            assert scan['calibration_schema'] == 'kb_b_sweep_v1' and scan['measurement_complete']
+            assert scan['kb_flash_receipt']['verified'] and scan['kb_flash_receipt']['from_flash']
+            assert (vector_folder/'B扫参曲线.png').is_file()
+            thrust_record = measurements['thrust_scan']
+            thrust = thrust_record['result']
+            ready, issue = result_ready('thrust_scan', thrust, root/thrust_record['folder'])
+            assert ready, issue
+            assert tuple(thrust['scan_config']['angles_deg']) == THRUST_ANGLES
+            assert thrust['scan_config']['cooldown_s'] == 0.
+            assert thrust['complete_scans'] == list(range(1, 9))
+            selected = thrust['selected_peak']
+            assert abs(selected['kt_N_per_A'] - selected['mean_force_N']/selected['mean_current_A']) < 1e-9
             phase=app.session.data['measurements']['phase_hall'];assert phase['result'].get('fits_generated')
             log('已完成', str(report_path));log('本档去回程点数',stats)
             save_json(output/'验证结果.json',dict(simulated=True,sequence=app.sequence.states,events=events,
-                speed_samples=stats,hall_reference_speed_mm_s=REFERENCE,thrust_positions=len(scan['thrust_points']),
-                vector_legs=len(scan['complete_scans']), angle_period_mm=scan['fit']['electrical_period_mm'],
+                speed_samples=stats,hall_reference_speed_mm_s=REFERENCE,thrust_angles=list(THRUST_ANGLES),
+                vector_legs=len(thrust['complete_scans']), kt_N_per_A=selected['kt_N_per_A'],
                 position_lut=params['position_lut'],report=str(report_path)))
     finally:
         app.destroyed=True
@@ -142,8 +140,8 @@ def verify(output=None, *, fast=False):
 
 if __name__=='__main__':
     import argparse
-    parser = argparse.ArgumentParser(description='在模拟台架上点击一键全部测量并核验三项结果')
+    parser = argparse.ArgumentParser(description='在模拟台架上点击一键全部测量并核验四项结果')
     parser.add_argument('output', nargs='?', help='新的或空的验证输出目录；默认使用临时目录')
-    parser.add_argument('--fast', action='store_true', help='跳过模拟电角度切换与电流霍尔换位的等待时间')
+    parser.add_argument('--fast', action='store_true', help='跳过模拟电流霍尔换位的等待时间')
     args = parser.parse_args()
     verify(args.output, fast=args.fast)

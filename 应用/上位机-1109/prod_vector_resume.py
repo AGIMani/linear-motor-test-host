@@ -1,248 +1,210 @@
-"""Recover complete fixed-angle round trips, retaining the raw files of every attempt."""
-from __future__ import annotations
-
-from collections import defaultdict
+"""Resume fixed-vector scans at whole round-trip boundaries, keeping the acquisition files."""
 import csv
-from datetime import datetime
 import json
-import math
 from pathlib import Path
-from shutil import copy2
 from tempfile import TemporaryDirectory
 
+from prod_vector_scan import THRUST_SPEED_MM_S, vector_endpoint_config
 
-ATTEMPTS = '续测记录'
-ORIGINAL = '首次采集'
-CAPTURE_FILES = ('config.json', 'points.csv', 'result.json')
-NUMBERS = ('absolute_position_mm', 'position_mm', 'net_force_N', 'current_A',
-           'theta_i_deg', 'force_std_N', 'command_deg', 'force_N')
+ATTEMPTS = '角度采集记录'
+RAW = '自动往返原始数据'
 
 
-def read_points(path, scans=None):
-    rows = []
-    with path.open(encoding='utf-8-sig', newline='') as handle:
-        for row in csv.DictReader(handle):
-            # An abrupt stop can leave an unfinished row beyond the last committed leg.
-            if scans is not None and row.get('scan_id') not in scans:
-                continue
-            for key in ('valid', 'valid_pair', 'cruise', 'pwm_valid_pair'):
-                row[key] = str(row.get(key, '')).lower() in ('true', '1')
-            for key in NUMBERS:
-                value = row.get(key)
-                row[key] = float(value) if value not in ('', None) else None
-            row['scan_id'] = int(row['scan_id'])
-            row['point_index'] = int(row['point_index'])
-            rows.append(row)
-    return rows
-
-
-def completed_angles(rows, scans, config):
-    """Use the same two-leg, seven-distinct-cruise-position rule for completion and resume."""
-    scans = set(scans)
-    angles = config['angles_deg']
-    positions = defaultdict(set)
-    inconsistent = set()
+def acquisition_groups(raw, rows):
+    groups = {}
     for row in rows:
-        scan = row['scan_id']
-        if scan not in scans or row.get('kind') != 'excited' or not 1 <= scan <= 2*len(angles):
-            continue
-        index, returning = divmod(scan - 1, 2)
-        if row['command_deg'] != angles[index] or row['leg'] != ('reverse' if returning else 'forward'):
-            inconsistent.add(index)
-        elif (row.get('valid') is True and row.get('cruise') is True
-              and all(isinstance(row.get(k), (int, float)) and math.isfinite(row[k]) for k in NUMBERS[:6])
-              and row['current_A'] >= config['min_current_A']):
-            positions[scan].add(row['absolute_position_mm'])
-    return {i for i in range(len(angles)) if i not in inconsistent
-            and all(len(positions[s]) >= 7 for s in (2*i+1, 2*i+2))}
+        part = str(row.get('capture_part') or '')
+        if part and not (part.isascii() and part.isdecimal()):
+            raise ValueError('角度采集段编号无效')
+        source = raw.parent/ATTEMPTS/part if part else raw
+        groups.setdefault(source, []).append(row)
+    return groups.items()
 
 
-def _json(path):
+def _read(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
 
 
-def _stopped(result):
-    return result.get('shutdown_confirmed') is True and result.get('stop_confirmed') is True
+def _confirmed(receipt):
+    return receipt.get('stop_confirmed') is True and receipt.get('shutdown_confirmed') is True
 
 
-def _last_angle(result, angles):
-    last = result.get('active_angle_deg')
-    if last is None and result.get('segments'):
-        last = result['segments'][-1].get('command_deg')
-    return angles.index(last) if last in angles else None
+def thrust_continuation_config(cfg, recorded):
+    # Keep the original speed when adding points to a retained 1 mm/s production capture.
+    if (cfg.get('experiment') == recorded.get('experiment') == 'thrust_scan'
+            and cfg['speed_mm_s'] == THRUST_SPEED_MM_S and recorded.get('speed_mm_s') == 1.):
+        return dict(cfg, speed_mm_s=1.)
+    return cfg
 
 
-def _attempt_folders(raw):
-    archive = raw/ATTEMPTS/ORIGINAL
-    return [archive if archive.is_dir() else raw, *sorted((raw/ATTEMPTS).glob('轮次_*'))]
-
-
-def resume_config(raw, current):
-    """Keep the original angle order and sampling criteria across software updates."""
-    for folder in _attempt_folders(raw):
-        if not (folder/'config.json').is_file():
-            continue
-        saved = _json(folder/'config.json')['config']
-        angles = saved['angles_deg']
-        if sorted(angles) != sorted(current['angles_deg']):
-            raise ValueError('电角度断点的扫描角度集合与当前实验不同')
-        settings = dict(current, angles_deg=list(angles))
-        for key in ('speed_tolerance', 'velocity_window_s', 'pair_gap_s', 'min_current_A',
-                    'angle_p2p_deg', 'current_drift_pct', 'min_prominence_N', 'fit_error_deg'):
-            if key in saved:
-                settings[key] = saved[key]
-        for key in ('force_limit_N', 'current_limit_A', 'excitation_timeout_s', 'point_timeout_s'):
-            if key in saved:
-                settings[key] = min(settings[key], saved[key])
-        return settings
-    return current
-
-
-def _match_config(saved, config, origin, simulated):
-    stored = saved['config']
-    if bool(saved.get('simulated', False)) != simulated:
-        raise ValueError('电角度断点的实测或模拟模式与当前不同')
-    keys = ('node', 'angles_deg', 'start_mm', 'end_mm', 'pwm', 'speed_mm_s', 'nominal_period_mm',
-            'force_q_sign', 'peak_sign', 'min_current_A', 'accel', 'decel', 'production_mechanics',
-            'speed_tolerance', 'velocity_window_s', 'pair_gap_s')
-    different = next((k for k in keys if stored.get(k) != config.get(k)), None)
-    if different:
-        raise ValueError(f'电角度断点的 {different} 与当前配置不一致，请恢复原参数后继续')
-    if (stored.get('scale_coordinate_sign') != origin[1] or origin[0] is None
-            or not math.isclose(stored['scale_zero_absolute_mm'], origin[0], rel_tol=0, abs_tol=1e-6)):
-        raise ValueError('电角度断点的磁栅零点或坐标方向与当前不同，请恢复工件零点')
-
-
-def _read_attempt(folder, config, origin, simulated):
-    path = folder/'result.json'
-    if not path.is_file():
-        return {}, set(), None
-    result = _json(path)
-    scans = result.get('complete_scans') or []
-    if not scans or not (folder/'points.csv').is_file():
-        return result, set(), None
-    metadata = _json(folder/'config.json')
-    _match_config(metadata, config, origin, simulated)
-    rows = read_points(folder/'points.csv', {str(s) for s in scans})
-    usable = completed_angles(rows, scans, metadata['config'])
-    if result.get('state') in ('failed', 'stopped') and not _stopped(result):
-        usable.discard(_last_angle(result, config['angles_deg']))
-    return result, usable, metadata
-
-
-def _save_original(raw, archive):
-    # The first attempt predates the retry directories. Keep its exact three files,
-    # including the interrupted leg, before publishing the combined acquisition.
-    if archive.is_dir():
-        return
-    with TemporaryDirectory(dir=archive.parent) as tmp:
-        copy = Path(tmp)/'snapshot'
-        copy.mkdir()
-        for name in CAPTURE_FILES:
-            if (raw/name).is_file():
-                copy2(raw/name, copy/name)
-        copy.replace(archive)
-
-
-def _publish(raw, sources, metadata, results, last):
-    """Write original CSV values in scan order. Publish the completion marker last."""
-    archive = raw/ATTEMPTS/ORIGINAL
-    archive.parent.mkdir(exist_ok=True)
-    _save_original(raw, archive)
-    chosen = {i: archive if path == raw else path for i, path in sources.items()}
-    fields, groups, segments = [], defaultdict(list), []
-    for source in dict.fromkeys(chosen.values()):
-        with (source/'points.csv').open(encoding='utf-8-sig', newline='') as handle:
-            reader = csv.DictReader(handle)
-            fields.extend(k for k in reader.fieldnames if k not in fields)
-            scans = {str(2*i+leg) for i, path in chosen.items() if source == path for leg in (1, 2)}
-            for row in reader:
-                if row.get('scan_id') in scans:
-                    groups[int(row['scan_id'])].append(row)
-        original_path = raw if source == archive and raw in results else source
-        segments.extend(dict(s, source=source.relative_to(raw).as_posix())
-                        for s in results[original_path].get('segments', []) if str(s.get('scan_id')) in scans)
-    complete = sorted(groups)
-    segments.sort(key=lambda s: s['scan_id'])
-    merged = dict(state='completed', error='', shutdown_confirmed=True, stop_confirmed=True,
-                  complete_scans=complete, points=sum(map(len, groups.values())), segments=segments,
-                  cruise_points=sum(str(row.get('valid')).lower() in ('true', '1')
-                                    for group in groups.values() for row in group),
-                  angle_sources={str(metadata['config']['angles_deg'][i]): chosen[i].relative_to(raw).as_posix()
-                                 for i in sorted(chosen)},
-                  raw_stream_folders={path.relative_to(raw).as_posix(): (
-                      '.' if path == archive else path.relative_to(raw).as_posix()) for path in dict.fromkeys(chosen.values())},
-                  stop_confirmation_source=(archive if last == raw else last).relative_to(raw).as_posix())
-    if metadata.get('simulated'):
-        merged['simulated'] = True
-    with TemporaryDirectory(dir=raw) as tmp:
-        stage = Path(tmp)
-        with (stage/'points.csv').open('w', newline='', encoding='utf-8-sig') as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields)
-            writer.writeheader()
-            for scan in complete:
-                writer.writerows(groups[scan])
-        for name, document in (('config.json', metadata), ('result.json', merged)):
-            (stage/name).write_text(json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
-        # Readers only accept state=completed. An interrupted publication can be
-        # rebuilt from the immutable source files on the next Continue.
-        marker = stage/'publishing.json'
-        marker.write_text('{"state":"assembling","complete_scans":[]}', encoding='utf-8')
-        marker.replace(raw/'result.json')
-        for name in CAPTURE_FILES:
-            (stage/name).replace(raw/name)
-
-
-def resume_capture(raw, config, simulated, origin, capture, on_status, cancel):
-    attempts = raw/ATTEMPTS
-    angles = config['angles_deg']
-    paths = _attempt_folders(raw)
-    sources, results = {}, {}
-    metadata = None
-
-    def include(path):
-        nonlocal metadata
-        result, usable, saved = _read_attempt(path, config, origin, simulated)
-        if usable:
-            if metadata and (metadata['mechanics'] != saved['mechanics'] or
-                             metadata['config']['actual_speed_mm_s'] != saved['config']['actual_speed_mm_s']):
-                raise ValueError('电角度各次采集的实测步进参数或驱动指令速度不同，无法合并')
-            metadata = saved
-            for i in usable:
-                sources[i] = path
-        results[path] = result
-
-    for path in paths:
-        include(path)
-    last = paths[-1]
-    # A previously unconfirmed final stop requires a freshly acknowledged acquisition.
-    if len(sources) == len(angles) and not _stopped(results[last]):
-        index = _last_angle(results[last], angles)
-        sources.pop(len(angles)-1 if index is None else index)
-    missing = [i for i in range(len(angles)) if i not in sources]
-    if cancel.is_set():
-        raise InterruptedError('用户停止')
-    if missing:
-        on_status(f'已保留 {len(sources)}/{len(angles)} 个电角度的完整往返，从 {angles[missing[0]]:g}° 开始重测')
-        attempts.mkdir(exist_ok=True)
-        last = attempts/('轮次_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-        capture(last, missing)
-        include(last)
-        missing = [i for i in range(len(angles)) if i not in sources]
-        if missing:
-            raise ValueError(f'{angles[missing[0]]:g}° 往返采样不完整，点击“继续”可重测该角度。每程需至少七个有效匀速位置')
+def _angle_prefix(source, cfg, origin, simulated):
+    """Read only durable, ordered pairs; older versions saved scan IDs on graceful exit."""
+    receipt_path = source/'result.json'
+    receipt = _read(receipt_path) if receipt_path.is_file() else {}
+    checkpoint = source/'角度断点.json'
+    angles = cfg['angles_deg']
+    # Validate the recorded plan even when the first stroke was interrupted.
+    if (source/'config.json').is_file():
+        recorded = _read(source/'config.json')['config']
+        if cfg.get('experiment') == 'thrust_scan' and (recorded.get('experiment') != 'thrust_scan'
+                or list(recorded.get('angles_deg') or ()) != list(angles)):
+            raise ValueError('历史角度计划与当前四角度实验不同，请查看原报告或新建测量')
+    if checkpoint.is_file():
+        done = _read(checkpoint)['completed_angles']
     else:
-        on_status('已保留全部电角度的完整往返，正在恢复分析结果')
-    if cancel.is_set():
-        raise InterruptedError('用户停止')
-    if not _stopped(results[last]):
-        raise ValueError('本轮缺少停稳和励磁关闭确认')
-    scans = set(range(1, 2*len(angles)+1))
-    if (raw/'result.json').is_file() and (raw/'points.csv').is_file():
-        current = _json(raw/'result.json')
-        chosen = {str(angles[i]): source.relative_to(raw).as_posix() for i, source in sources.items()}
-        if (current.get('state') == 'completed' and _stopped(current)
-                and (all(source == raw for source in sources.values()) or current.get('angle_sources') == chosen)):
-            return read_points(raw/'points.csv'), scans, metadata['config']
-    _publish(raw, sources, metadata, results, last)
-    return read_points(raw/'points.csv'), scans, metadata['config']
+        scans = set(receipt.get('complete_scans', ()))
+        done = [a for i, a in enumerate(angles) if {2*i+1,2*i+2} <= scans]
+        # Older captures credited the primary pass before its current repeat finished.
+        segments = receipt.get('segments') or []
+        if receipt.get('state') != 'completed' and segments:
+            last = segments[-1]
+            if last.get('current_attempt') and last['command_deg'] in done:
+                done.remove(last['command_deg'])
+    if not done:
+        return [], None
+    metadata = _read(source/'config.json')
+    old = metadata['config']
+    selected = old.get('resume_angles', angles)
+    if done != list(selected[:len(done)]) or old.get('current_attempt_base'):
+        raise ValueError('角度断点不是从本次起始角度连续完成的去回程')
+    if done == list(selected) and not _confirmed(receipt):
+        done = done[:-1]  # The last scan still needs a verified final stop.
+    if not done:
+        return [], None
+    # Old completed strokes retain their measured endpoints. Only the remaining
+    # moves use the new arrival tolerance; sample matching must still agree.
+    cfg = thrust_continuation_config(cfg, old)
+    comparable = old
+    if 'sample_position_tolerance_mm' not in old and old.get('arrival_mm') is not None:
+        comparable = vector_endpoint_config(old)
+    keys = ('node','angles_deg','pwm','speed_mm_s','start_mm','end_mm','experiment','nominal_period_mm',
+            'force_q_sign','peak_sign','arrival_mm','sample_position_tolerance_mm','pair_gap_s',
+            'velocity_window_s','accel','decel','production_mechanics')
+    if (bool(metadata.get('simulated')) != simulated or
+            (old.get('scale_zero_absolute_mm'), old.get('scale_coordinate_sign')) != tuple(origin) or
+            any(comparable.get(k) != cfg.get(k) for k in keys)):
+        raise ValueError('已测角度的工件零点、方向、励磁或采样参数与当前设置不一致')
+    # A scan ID alone cannot vouch for a missing or truncated points file.
+    directions = set()
+    with (source/'points.csv').open(encoding='utf-8-sig', newline='') as stream:
+        for row in csv.DictReader(stream):
+            if not int(row.get('current_attempt') or 0) and row.get('force_N') not in (None, ''):
+                directions.add((int(row['scan_id']), float(row['command_deg']), row['leg']))
+    for a in done:
+        i = angles.index(a)*2
+        if (i+1,a,'forward') not in directions or (i+2,a,'reverse') not in directions:
+            raise ValueError(f'{a:g}° 断点缺少已记录的去程或回程力数据')
+    return done, metadata
+
+
+def _publish(raw, angles, sources, part_metadata):
+    """Publish a canonical table atomically, keeping every partial raw attempt alongside it."""
+    from prod_report import save_json
+    with TemporaryDirectory(dir=raw.parent) as temporary:
+        stage = Path(temporary)/RAW
+        stage.mkdir()
+        headers, batches = [], []
+        largest = -1
+        completed = list(range(1, 2*len(angles)+1))
+        for source in dict.fromkeys(sources.values()):
+            with (source/'points.csv').open(encoding='utf-8-sig',newline='') as stream:
+                reader = csv.DictReader(stream)
+                headers.extend(k for k in reader.fieldnames if k not in headers)
+                batch = [row for row in reader if sources.get(float(row['command_deg'])) == source]
+            ids = [int(row['point_index']) for row in batch]
+            if len(set(ids)) != len(ids):
+                raise ValueError('同一次角度采集含重复的原始点序号')
+            offset = max(0, largest+1-min(ids))
+            for row, index in zip(batch, ids):
+                row.update(point_index=index+offset, original_point_index=index, capture_part=source.name)
+            largest = max(ids)+offset
+            batches.append(batch)
+        fields = list(dict.fromkeys([*headers, 'original_point_index', 'capture_part']))
+        with (stage/'points.csv').open('w',encoding='utf-8-sig',newline='') as stream:
+            writer = csv.DictWriter(stream,fields)
+            writer.writeheader()
+            for batch in batches:
+                writer.writerows(batch)
+        metadata = part_metadata[sources[angles[-1]]]
+        config = {k:v for k,v in metadata['config'].items() if k not in ('resume_angles','resume_mechanics')}
+        save_json(stage/'config.json',dict(metadata,config=config))
+        save_json(stage/'result.json',dict(state='completed',error='',complete_scans=completed,
+            shutdown_confirmed=True,stop_confirmed=True,points=sum(map(len,batches)),
+            angle_sources=[dict(command_deg=a, capture_part=sources[a].name,
+                                arrival_mm=part_metadata[sources[a]]['config']['arrival_mm']) for a in angles]))
+        stage.rename(raw)
+
+
+def resume_vector_capture(folder, cfg, origin, simulated, capture, status, on_retained=None):
+    from prod_vector_compensation import read_vector_capture
+    cfg = vector_endpoint_config(cfg)
+    raw, history = folder/RAW, folder/ATTEMPTS
+    angles = list(cfg['angles_deg'])
+
+    def finished():
+        rows, config, complete = read_vector_capture(folder, thrust_scan=cfg['experiment']=='thrust_scan', effective=False)
+        return rows, complete, config
+
+    if raw.is_dir():
+        receipt = _read(raw/'result.json') if (raw/'result.json').is_file() else {}
+        if (receipt.get('state') == 'completed' and _confirmed(receipt)
+                and receipt.get('complete_scans') == list(range(1,2*len(angles)+1))):
+            _angle_prefix(raw, cfg, origin, simulated)
+            return finished()
+        _angle_prefix(raw, cfg, origin, simulated)  # Validate before changing the directory layout.
+    history.mkdir(exist_ok=True)
+    parts = sorted(p for p in history.iterdir() if p.is_dir() and p.name.isdecimal())
+
+    def next_part():
+        return history/f'{1+max((int(p.name) for p in parts), default=-1):04d}'
+
+    if raw.is_dir():
+        archived = next_part()
+        raw.rename(archived)
+        parts.append(archived)
+    sources, part_metadata = {}, {}
+
+    def include(part):
+        done, metadata = _angle_prefix(part, cfg, origin, simulated)
+        if not done:
+            return
+        if part_metadata:
+            first = next(iter(part_metadata.values()))
+            if (metadata['mechanics'] != first['mechanics'] or
+                    metadata['config']['speed_mm_s'] != first['config']['speed_mm_s'] or
+                    metadata['config']['actual_speed_mm_s'] != first['config']['actual_speed_mm_s']):
+                raise ValueError('各次采集的机构参数或实际下发速度不同')
+        part_metadata[part] = metadata
+        for a in done:
+            sources.setdefault(a,part)
+
+    for part in parts:
+        include(part)
+    count = len(sources)
+    if set(sources) != set(angles[:count]):
+        raise ValueError('角度断点中间缺少整组往返记录')
+    remaining = angles[count:]
+    if remaining:
+        if count:
+            first_part = part_metadata[sources[angles[0]]]
+            cfg = thrust_continuation_config(cfg, first_part['config'])
+            cfg = dict(cfg, resume_mechanics=first_part['mechanics'])
+        status(f"已保留 {count} 个完整往返角度，从 {remaining[0]:g}° 以 {cfg['speed_mm_s']:g} mm/s 续测", count, len(angles))
+        if count and on_retained is not None:
+            preview = []
+            for source in dict.fromkeys(sources.values()):
+                with (source/'points.csv').open(encoding='utf-8-sig', newline='') as stream:
+                    for row in csv.DictReader(stream):
+                        angle = float(row['command_deg'])
+                        if sources.get(angle) == source and row.get('position_mm') and row.get('force_N'):
+                            preview.append(dict(command_deg=angle,leg=row['leg'],kind='excited',
+                                position_mm=float(row['position_mm']),net_force_N=float(row['force_N'])))
+            on_retained(preview)
+        next_cfg = dict(cfg, resume_angles=remaining)
+        output = next_part()
+        capture(next_cfg, output)
+        include(output)
+    if set(sources) != set(angles):
+        raise ValueError('本轮仍有未完成往返的电角度，已保留角度断点')
+    _publish(raw, angles, sources, part_metadata)
+    return finished()

@@ -53,16 +53,6 @@ class ChartZoomTests(unittest.TestCase):
     def data_ranges(self):
         return self.stage.evaluate("""s => ['xMin','xMax','yMin','yMax'].map(k => Number(s.dataset[k]))""")
 
-    def chart_frame(self):
-        return self.stage.evaluate("""async s => {
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            const bounds = s.querySelector('.zoom-plot-border').getBoundingClientRect();
-            return {ranges:['xMin','xMax','yMin','yMax'].map(k=>s.dataset[k]),
-                    rect:[bounds.x,bounds.y,bounds.width,bounds.height], mode:s.dataset.mode,
-                    zoom:s.closest('dialog').querySelector('output').value,
-                    ticks:[...s.querySelectorAll('.zoom-x-tick,.zoom-y-tick')].map(t=>t.textContent)};
-        }""")
-
     def data_point(self, x, y):
         xmin, xmax, ymin, ymax = self.data_ranges()
         area = self.stage.locator('.zoom-plot-border').bounding_box()
@@ -358,6 +348,54 @@ class ChartZoomTests(unittest.TestCase):
         self.assertTrue(image.is_visible())
         self.assertEqual(picker.locator('#force-speed-all').get_attribute('aria-pressed'), 'true')
 
+    def test_click_near_scatter_snaps_all_series_to_the_same_x(self):
+        from matplotlib.figure import Figure
+        from prod_report import _save_report
+        from prod_report_plot_data import figure_model, plot_binding
+
+        sample_x = 0.834
+        figure = Figure()
+        axis = figure.subplots()
+        axis.set(xlim=(0, 2), ylim=(0, 8), xlabel='位置 / mm', ylabel='ADC / counts')
+        axis.scatter([sample_x, sample_x], [3.25, 7.25], label='重复测点')
+        axis.errorbar([sample_x], [5], yerr=[0.25], fmt='o', label='均值')
+        axis.plot([0, 2], [1, 5], label='拟合')
+        axis.plot([0, .75, float('nan'), .9, 2], [0, 1.5, float('nan'), 1.8, 4], label='缺段')
+        binding, script = plot_binding(figure_model(figure), 'repeatability')
+        report = self.root/'scatter.html'
+        _save_report(report, ['<html><meta charset="utf-8"><section>',
+                              f'<svg width="160" height="80"{binding}></svg>', script, '</section>'])
+        self.page.goto(report.as_uri())
+        self.open_data_chart(self.page.locator('section svg'))
+        self.dialog.locator('.zoom-reference').select_option(label='拟合')
+
+        def cell(series, index=1):
+            return self.dialog.locator(f'.zoom-readouts tr[data-series="{series}"] td').nth(index).inner_text()
+
+        def numbers(value):
+            return list(map(float, re.findall(r'[-+]?\d+(?:\.\d+)?', value)))
+
+        x, y = self.data_point(sample_x, 3.25)
+        self.page.mouse.click(x+2, y+1)
+        self.assertIn(sample_x, numbers(self.dialog.locator('.zoom-read-position').inner_text()))
+        self.assertEqual(numbers(cell('重复测点')), [3.25, 7.25])
+        self.assertFalse(numbers(cell('重复测点', 2)))
+        self.assertEqual(numbers(cell('均值')), [5.])
+        self.assertEqual(numbers(cell('均值 误差范围')), [4.75, 5.25])
+        self.assertAlmostEqual(numbers(cell('拟合'))[0], 1+2*sample_x)
+        self.assertAlmostEqual(numbers(cell('均值', 2))[0], 5-(1+2*sample_x))
+        self.assertFalse(numbers(cell('缺段')))
+
+    def chart_frame(self):
+        return self.stage.evaluate("""async s => {
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const bounds = s.querySelector('.zoom-plot-border').getBoundingClientRect();
+            return {ranges:['xMin','xMax','yMin','yMax'].map(k=>s.dataset[k]),
+                    rect:[bounds.x,bounds.y,bounds.width,bounds.height], mode:s.dataset.mode,
+                    zoom:s.closest('dialog').querySelector('output').value,
+                    ticks:[...s.querySelectorAll('.zoom-x-tick,.zoom-y-tick')].map(t=>t.textContent)};
+        }""")
+
     def test_select_one_curve_updates_plot_readout_and_subplots(self):
         from prod_report import _save_report
         from prod_report_plot_data import plot_binding
@@ -546,44 +584,6 @@ class ChartZoomTests(unittest.TestCase):
         self.assertEqual(self.stage.locator('g[data-series]').get_attribute('data-series'), '中间拟合')
         self.page.mouse.move(*self.data_point(1., 3.))
         self.assertAlmostEqual(self.read_value(self.dialog.locator('.zoom-readouts tbody tr'), 1), 3, delta=.02)
-
-    def test_click_near_scatter_snaps_all_series_to_the_same_x(self):
-        from matplotlib.figure import Figure
-        from prod_report import _save_report
-        from prod_report_plot_data import figure_model, plot_binding
-
-        sample_x = 0.834
-        figure = Figure()
-        axis = figure.subplots()
-        axis.set(xlim=(0, 2), ylim=(0, 8), xlabel='位置 / mm', ylabel='ADC / counts')
-        axis.scatter([sample_x, sample_x], [3.25, 7.25], label='重复测点')
-        axis.errorbar([sample_x], [5], yerr=[0.25], fmt='o', label='均值')
-        axis.plot([0, 2], [1, 5], label='拟合')
-        axis.plot([0, .75, float('nan'), .9, 2], [0, 1.5, float('nan'), 1.8, 4], label='缺段')
-        binding, script = plot_binding(figure_model(figure), 'repeatability')
-        report = self.root/'scatter.html'
-        _save_report(report, ['<html><meta charset="utf-8"><section>',
-                              f'<svg width="160" height="80"{binding}></svg>', script, '</section>'])
-        self.page.goto(report.as_uri())
-        self.open_data_chart(self.page.locator('section svg'))
-        self.dialog.locator('.zoom-reference').select_option(label='拟合')
-
-        def cell(series, index=1):
-            return self.dialog.locator(f'.zoom-readouts tr[data-series="{series}"] td').nth(index).inner_text()
-
-        def numbers(value):
-            return list(map(float, re.findall(r'[-+]?\d+(?:\.\d+)?', value)))
-
-        x, y = self.data_point(sample_x, 3.25)
-        self.page.mouse.click(x+2, y+1)
-        self.assertIn(sample_x, numbers(self.dialog.locator('.zoom-read-position').inner_text()))
-        self.assertEqual(numbers(cell('重复测点')), [3.25, 7.25])
-        self.assertFalse(numbers(cell('重复测点', 2)))
-        self.assertEqual(numbers(cell('均值')), [5.])
-        self.assertEqual(numbers(cell('均值 误差范围')), [4.75, 5.25])
-        self.assertAlmostEqual(numbers(cell('拟合'))[0], 1+2*sample_x)
-        self.assertAlmostEqual(numbers(cell('均值', 2))[0], 5-(1+2*sample_x))
-        self.assertFalse(numbers(cell('缺段')))
 
 
 if __name__ == '__main__':

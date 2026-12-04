@@ -219,6 +219,7 @@ class MotionBench(BenchService):
         self.command_log = []
         self.stop_lock = threading.Lock()
         self.stop_future = None
+        self._pause_owner = None
         self.position_reference_mm = None
         self.position_reference_motor_pulse = None
         self.position_axis_sign = 1
@@ -258,6 +259,16 @@ class MotionBench(BenchService):
         self._force_read_future = None
         self._position_trigger = None
         self._position_trigger_lock = threading.RLock()
+        self._vector_sampling = False
+
+    @contextmanager
+    def vector_sensor_sampling(self):
+        previous = self._vector_sampling
+        self._vector_sampling = True
+        try:
+            yield
+        finally:
+            self._vector_sampling = previous
 
     @contextmanager
     def scale_position_trigger(self, callback):
@@ -311,7 +322,7 @@ class MotionBench(BenchService):
             time.sleep(min(.002, remaining))
 
     def _wait_io_gap(self, endpoint, delay):
-        if self._position_trigger is not None and endpoint.role in ('scale', 'force'):
+        if self._timed_sensor_reads() and endpoint.role in ('scale', 'force'):
             self._wait_dynamic_delay(delay)
         else:
             super()._wait_io_gap(endpoint, delay)
@@ -542,7 +553,7 @@ class MotionBench(BenchService):
         return frame
 
     def _poll(self, port, e, seq):
-        if e.role == 'force' and self._position_trigger is not None:
+        if e.role == 'force' and self._timed_sensor_reads():
             return self._poll_force(port, e, seq, force_first=True)
         if e.role != "stepper":
             return super()._poll(port, e, seq)
@@ -686,8 +697,10 @@ class MotionBench(BenchService):
         motor = samples.get('stepper')
         if errors.get('stepper') or motor is None or not 0 <= time.monotonic()-motor.t <= 1.:
             raise ProtocolError('步进反馈缺失、过期或通信失败')
-        if motor.alarm or motor.state == 1:
+        if motor.alarm:
             raise ProtocolError(f'步进驱动器报警 {motor.alarm} / 状态 {motor.state}')
+        if motor.state == 1:
+            raise ProtocolError('步进驱动器未使能，请检查驱动器状态')
         if not math.isfinite(motor.speed_rps):
             raise ProtocolError('步进速度反馈无效')
         return samples
@@ -942,7 +955,9 @@ class MotionBench(BenchService):
         for role in ("force", "stepper"):
             if role not in samples or now-samples[role].t > stale_s:
                 raise ProtocolError(f"{role} 数据缺失或过期")
-        if samples["stepper"].alarm or samples["stepper"].state == 1:
+        if samples["stepper"].state == 1 and not samples["stepper"].alarm:
+            raise ProtocolError('步进驱动器未使能，请检查驱动器状态')
+        if samples["stepper"].alarm:
             raise ProtocolError(f"步进驱动器故障/警告 {samples['stepper'].alarm} (0x{samples['stepper'].alarm:04X})，状态 {samples['stepper'].state}；已禁止运动，请检查后手动处理")
         if limit is not None and abs(force_before_zero(samples["force"])) > limit:
             raise ProtocolError("实测受力超过设定上限")
@@ -1068,8 +1083,7 @@ class MotionBench(BenchService):
             return pulses
         return self.call(operation)
 
-    def stop_motion(self, fast=False, reason=""):
-        self.motion_inhibit.set()
+    def stop_motion(self, fast=False, reason="", *, pause_owner=None):
         label = (reason or ("软件急停" if fast else "结束采集 / 操作者停止")).strip()
         if fast:
             self.last_stop_reason = label
@@ -1092,17 +1106,43 @@ class MotionBench(BenchService):
                 self.motion_active = False
         with self.stop_lock:
             # Multiple sensor threads may discover the same fault concurrently.
+            # Every other stop request revokes a running job's right to resume,
+            # including requests coalesced into the same pending serial write.
+            self._pause_owner = pause_owner if not fast and not self.motion_inhibit.is_set() else None
+            self.motion_inhibit.set()
             if self.stop_future is None or self.stop_future.done():
                 self.stop_future = self.submit(operation, priority=0)
             return self.stop_future
 
+    def resume_after_pause(self, owner, cancel, reference):
+        wait_stopped(self)
+        samples = self._guard_check()
+        motor, scale = samples['stepper'], samples['scale']
+        if motor.state != 2 or not math.isfinite(motor.speed_rps) or abs(motor.speed_rps) > .01:
+            raise RuntimeError('冷却恢复前步进未确认停稳')
+        if (scale.reference_mm, scale.coordinate_sign) != reference:
+            raise RuntimeError('冷却期间工件磁栅零点改变，已保持停机')
+        with self.stop_lock:
+            if cancel.is_set():
+                raise InterruptedError('操作者停止')
+            if (owner is None or owner is not self._pause_owner or not self.motion_inhibit.is_set()
+                    or self.stop_unconfirmed or self.protection_error or self.stop.is_set() or not self.running):
+                raise RuntimeError('冷却期间另有停止请求或台架保护，已保持停机')
+            self._pause_owner = None
+            self.motion_inhibit.clear()
+
     def clear_alarm(self):
-        wait_stopped(self, allow_disabled=True)
-        self.motion_inhibit.set()
-        self.call(lambda port: self._write(port, write_register(self.motor.address, 323, 13)))
+        with self.stop_lock:
+            self._pause_owner = None
+            self.motion_inhibit.set()
         m = wait_stopped(self, allow_disabled=True)
         if m.alarm:
+            self.call(lambda port: self._write(port, write_register(self.motor.address, 323, 13)))
+            m = wait_stopped(self, allow_disabled=True)
+        if m.alarm:
             raise ProtocolError(f"报警未清除：{m.alarm} (0x{m.alarm:04X})，请检查原因")
+        if self.protection_error and (self.guard is not None or getattr(self, '_jog_mode', False)):
+            self._guard_check()
         self.protection_error = ""
         return m
 
@@ -1143,24 +1183,30 @@ class MotionBench(BenchService):
                 delay = min(.005, due[e.role]-time.monotonic())
                 if waited_for_job:
                     continue
-                if self._position_trigger is not None and e.role == 'scale':
+                if ((self._vector_sampling and e.role in ('scale', 'force'))
+                        or (self._position_trigger is not None and e.role == 'scale')):
                     self._wait_dynamic_delay(delay)
                 else:
                     self.stop.wait(max(0., delay))
                 continue
+            poll_started = time.monotonic()
             try:
                 # Failed reads keep the old sequence number; a gap therefore
                 # means real history loss, not a CRC/timeout retry.
                 self._acquire_reading(self.ports[name], e)
             except Exception as exc:
                 self._reading_failed(e, exc)
+                due[e.role] = time.monotonic() + self._poll_delay(e)
             else:
                 # A valid reply carrying a drive alarm is still a successful
                 # read. Keep polling/publishing it; never poison transport
                 # errors with a guard failure and then mask the real alarm.
                 if owns_motor:
                     self._check_motion_protection()
-            due[e.role] = time.monotonic() + self._poll_delay(e)
+                # A periodic sensor transaction can itself take longer than its period.
+                # Each actual start sets one deadline. The wire-level frame guard still applies.
+                start_based = self._vector_sampling and e.role in ('force', 'scale')
+                due[e.role] = (poll_started if start_based else time.monotonic()) + self._poll_delay(e)
         while not jobs.empty():
             _, _, future, _ = jobs.get_nowait()
             if not future.done():
@@ -1190,6 +1236,10 @@ class MotionBench(BenchService):
 
     def metadata(self):
         result = super().metadata()
+        if self._vector_sampling:
+            result['vector_sensor_sampling'] = dict(period_basis='actual_poll_start', precise_sensor_wait=True,
+                sensor_timestamp_method='host_write_to_frame_midpoint', force_unit_verified_every_read=True,
+                minimum_interframe_gap_s=.005)
         result['position_trigger_transport'] = dict(
             scope='continuous position-triggered acquisition only',
             force_read_order='fresh force value, then fresh unit verification before publication',

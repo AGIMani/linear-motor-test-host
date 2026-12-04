@@ -19,6 +19,7 @@ def params_from_extrema(values):
     return calculate(values)
 
 from prod_report import save_json
+from prod_motion_origin import WORKPIECE_ZERO_TOLERANCE_MM, within_zero_tolerance
 
 
 class HallAdcPreflightError(ValueError):
@@ -190,6 +191,38 @@ def load_stroke_parameters(results_root, identity, simulated):
     return None
 
 
+def align_workpiece_zero_after_adc(engine, job, proof, check):
+    """Re-establish the original workpiece frame after an off-origin ADC save."""
+    from bench_travel import stable_scale
+
+    if within_zero_tolerance(proof.get('adc_rebase_at_mm', 0.)):
+        return proof
+    if job.resume:
+        raise ValueError('霍尔 ADC 参数已变更，原断点的坐标不再匹配，请重新开始本项')
+    job.status('正在按原工件磁栅零点核对板端零角')
+    service = engine.bench.service
+    job.check()
+    check()
+    stopped = stable_scale(service).value
+    if not within_zero_tolerance(stopped):
+        engine._move(job, 0., label='霍尔零角同步定位', check_can=check)
+        job.check()
+        check()
+        stopped = stable_scale(service).value
+    if not within_zero_tolerance(stopped):
+        raise ValueError(f'自动回工件零点后磁栅仍为 {stopped:+.4f} mm，超出零角采集容差 ±{WORKPIECE_ZERO_TOLERANCE_MM:.3f} mm')
+    updated = engine.can.recalculate_position_zero(tolerance=WORKPIECE_ZERO_TOLERANCE_MM,
+                                                   limit_A=job.recipe['settings']['current_zero_limit_A'])
+    final = stable_scale(service).value
+    if not within_zero_tolerance(final) or not within_zero_tolerance(final - stopped):
+        raise ValueError(f'零角采集期间磁栅由 {stopped:+.4f} 变为 {final:+.4f} mm，请停稳后重试')
+    updated = dict(updated, reference_mm=engine.bench.reference_mm, axis_sign=engine.bench.axis_sign,
+                   timestamp=time.strftime('%Y-%m-%d %H:%M:%S'), simulated=False)
+    engine.bench.position_datum = updated
+    job.emit('position_datum', updated)
+    return updated
+
+
 class HallSetupPanel:
     def _build_hall_setup(self, parent):
         self.hall_setup_capture=None;self.hall_setup_pending=None
@@ -201,21 +234,35 @@ class HallSetupPanel:
         # not an assertion that the single supply was physically disconnected.
         self.hall_setup_power_off=tk.BooleanVar(value=False)
         self.hall_flash_success=tk.StringVar(value='')
-        box=ttk.Frame(parent,padding=(0,4))
-        box.pack(side='bottom',fill='x',pady=(6,0))
-        self.hall_setup_panel=box
-        grid=ttk.Frame(box);grid.pack(fill='x')
-        for col in range(2):grid.columnconfigure(col,weight=1,uniform='hall_parameter')
-        self.hall_setup_entries=[]
-        for i,label in enumerate(('Sin直流分量','Cos直流分量','Sin幅值\n（半峰峰值）','Cos幅值\n（半峰峰值）')):
-            field=ttk.Frame(grid);field.grid(row=i//2,column=i%2,sticky='ew',padx=(0,4) if i%2==0 else (4,0),pady=2)
-            ttk.Label(field,text=label,font=('Microsoft YaHei UI',9)).pack(anchor='w')
-            entry=ttk.Entry(field,textvariable=self.hall_setup_values[i],state='readonly',width=9,
-                            font=('Microsoft YaHei UI',10))
-            entry.pack(fill='x');self.hall_setup_entries.append(entry)
-        self.hall_setup_save_button=self._editable(ttk.Button(box,text='下发保存到Flash并校验',
-                                                    command=self._confirm_hall_setup_flash))
-        self.hall_setup_save_button.pack(fill='x',pady=(6,0))
+        self.hall_setup_panel = parent
+        self.hall_setup_save_button = self._editable(ttk.Button(parent, text='下发并校验', width=8,
+            padding=(1, 2), command=self._confirm_hall_setup_flash))
+        self.hall_setup_save_button.grid(row=0, column=1, sticky='e')
+        grid = ttk.Frame(parent)
+        grid.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(2, 1))
+        for col, label in enumerate(('直流分量', '幅值（半峰峰值）'), 1):
+            grid.columnconfigure(col, weight=1, uniform='hall')
+            ttk.Label(grid, text=label, font=('Microsoft YaHei UI', 8)).grid(row=0, column=col)
+        self.hall_setup_entries = []
+        for row, channel in enumerate(('Sin', 'Cos'), 1):
+            ttk.Label(grid, text=channel, font=('Microsoft YaHei UI', 8)).grid(row=row, column=0, sticky='w')
+        for i, variable in enumerate(self.hall_setup_values):
+            entry = ttk.Entry(grid, textvariable=variable, state='readonly', width=5, font=('Microsoft YaHei UI', 9))
+            entry.grid(row=i%2+1, column=i//2+1, sticky='ew', padx=(2, 0), pady=1)
+            self.hall_setup_entries.append(entry)
+
+    def _show_hall_flash_readback(self, values):
+        from struct import pack
+        pending = self.hall_setup_pending
+        tag = '【模拟】' if self.simulate else ''
+        if not pending:
+            for variable, value in zip(self.hall_setup_values, values):
+                variable.set(f'{value:.9g}')
+            self._set_flash_verify('hall', 'done', tag+'板端 Flash 回读值')
+        elif pack('<4f', *pending['values']) == pack('<4f', *values):
+            self._set_flash_verify('hall', 'done', tag+'四参数 Flash 回读一致')
+        else:
+            self._set_flash_verify('hall', 'pending', tag+'上表待下发，与 Flash 回读值不同')
 
     def _confirm_hall_setup_flash(self):
         """A restored set can be sent directly by this explicit save action."""
@@ -294,6 +341,8 @@ class HallSetupPanel:
 
     def _clear_hall_flash_success(self):
         self.hall_flash_success.set('')
+        if hasattr(self, 'flash_verify_labels') and 'hall' in self.flash_verify_labels:
+            self._set_flash_verify('hall', 'pending', '待回读核对')
         if hasattr(self, 'sequence_flash'):
             self.sequence_generation += 1
             self.sequence_flash = None
@@ -365,6 +414,8 @@ class HallSetupPanel:
             self.hall_setup_cancel.clear()
         except Exception as exc:self.notify(str(exc));return
         self.hall_setup_status.set('正在下发并回读校验…' if save else '正在读取板端生效参数…')
+        if save and hasattr(self, 'flash_verify_labels'):
+            self._set_flash_verify('hall', 'active', '正在下发并回读校验')
         self.notify(self.hall_setup_status.get())
         rebase_started = False
         def action():
@@ -389,14 +440,21 @@ class HallSetupPanel:
                         from struct import pack
                         previous, _ = self.can.read_hall_parameters()
                         if pack('<4f', *previous) != pack('<4f', *values):
-                            stable_scale(self.bench.service)
+                            before = stable_scale(self.bench.service).value
                             rebase_started = True
                             self.bench.position_datum = None
                     actual,source=self.can.save_hall_parameters(values,cancel=self.hall_setup_cancel)
                     if rebase_started:
-                        stable_scale(self.bench.service)
-                        proof = self.can.recalculate_position_zero()
-                        self.bench.position_datum = dict(proof, reference_mm=self.bench.reference_mm, axis_sign=self.bench.axis_sign)
+                        stopped = stable_scale(self.bench.service).value
+                        if not within_zero_tolerance(stopped - before):
+                            raise ValueError('保存 ADC 参数期间磁栅位置发生变化，请重新设零')
+                        proof = self.can.recalculate_position_zero(tolerance=WORKPIECE_ZERO_TOLERANCE_MM)
+                        final = stable_scale(self.bench.service).value
+                        if not within_zero_tolerance(final - stopped):
+                            raise ValueError('重算霍尔零角期间磁栅位置发生变化，请重新设零')
+                        self.bench.position_datum = dict(proof, reference_mm=self.bench.reference_mm,
+                            axis_sign=self.bench.axis_sign, adc_rebase_at_mm=final, simulated=False,
+                            timestamp=time.strftime('%Y-%m-%d %H:%M:%S'))
                 else:actual,source=self.can.read_hall_parameters()
             if save:
                 save_json(Path(pending['folder'])/'Flash校验结果.json',dict(values=actual,source=source,
@@ -405,23 +463,39 @@ class HallSetupPanel:
         def done(value,error):
             self.hall_setup_power_off.set(False)
             if rebase_started and scope == self._hall_setup_scope():
+                proof = self.bench.position_datum
+                aligned = bool(proof and within_zero_tolerance(proof['adc_rebase_at_mm']))
+                self.zero_flash_receipt = proof if aligned else None
+                if hasattr(self, '_set_flash_verify'):
+                    self._set_flash_verify('zero', 'done' if aligned else 'pending',
+                        'ADC 改参后已同步工件零点' if aligned else '待在工件磁栅零点同步板端零角')
                 if self.session:
-                    self.session.data['position_datum'] = self.bench.position_datum
+                    self.session.data['position_datum'] = proof
+                    if aligned:
+                        self.session.data['zero_unification'] = proof
+                    else:
+                        self.session.data.pop('zero_unification', None)
                     self.session.save()
                 if self.bench.position_datum is None:
                     self._set_zero_status('ADC 参数变更后需在工件起点重新设零', ready=False)
             if error:
+                if save and scope == self._hall_setup_scope() and hasattr(self, 'flash_verify_labels'):
+                    self._set_flash_verify('hall', 'failed', str(error))
                 self.hall_setup_current.set('本次参数操作未确认，请检查连接后重试')
                 self.hall_setup_status.set(error);self.notify(error);return
             if scope!=self._hall_setup_scope():
                 self.hall_setup_status.set('操作后工件或连接改变，请核对当前工件后重试')
                 self.notify(self.hall_setup_status.get());return
             actual,source=value
+            if source and hasattr(self, 'flash_verify_labels'):
+                self._show_hall_flash_readback(actual)
             text=' / '.join(f'{x:.9g}' for x in actual)
             self.hall_setup_current.set(('【模拟】' if self.simulate else '')+
                 f'板端 Sin直流 / Cos直流 / Sin幅值 / Cos幅值：{text}；来源：'+('Flash' if source else '固件默认'))
             if rebase_started:
                 status = '霍尔参数已保存并回读一致，板端霍尔零角已按当前停稳位置重算。'
+                if not aligned:
+                    status += '下次霍尔位置采集前将返回原工件零点并同步板端零角。'
             else:
                 status = '已保存并再次查询一致；后续位置查表采用板端回读值。' if save else '已读取当前生效参数。'
             self.hall_setup_status.set(status)

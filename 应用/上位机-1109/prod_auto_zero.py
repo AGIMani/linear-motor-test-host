@@ -27,7 +27,7 @@ class AutoZeroPreparation:
 
     def _prepare_auto_zero_firmware(self, recipe):
         if self._auto_zero_preparing():return
-        if self.fault_latched:raise ValueError('停止故障尚未解除，请检查设备并重新连接')
+        if self.fault_latched:raise ValueError(self._stop_status_message())
         if self.sequence.active and not (self.sequence.current == 'hall'
                 and self.sequence.phase in ('waiting', 'retry')):
             raise ValueError('请先停止当前实验流程，再自动设置零点')
@@ -97,7 +97,7 @@ class AutoZeroPreparation:
                     or pending['simulated'] != self.simulate or pending['origin'] != self._auto_zero_origin()
                     or not self.workpiece_ready.get() or not self.bench_connected()):
                 raise ValueError('工件参数、台架连接或工件零点已改变，请核对后重新点击自动设零')
-            if self.fault_latched:raise ValueError('停止或关闭输出未确认，禁止开始自动设零')
+            if self.fault_latched:raise ValueError(self._stop_status_message())
             if time.monotonic() >= pending['deadline']:
                 raise TimeoutError('统一测试固件准备超时，请检查 CAN 连接和烧录记录后重试')
             if self.busy:return

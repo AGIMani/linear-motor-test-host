@@ -10,8 +10,11 @@ import json
 import math
 from pathlib import Path
 import prod_force_speed_comparison as speed_comparison
+from prod_motion_origin import within_zero_tolerance
 from prod_force_acceptance import saved_force_assessment, force_acceptance_html
 from prod_phase_pwm_report import current_hall_plot_models, pwm_current_report
+from prod_fixed_angle import FIGURE, KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, SCHEMA as FIXED, TRIALS, VECTOR_SCHEMAS
+from prod_position_lut import MISSING_PREFIX_NOTE, is_delta_table, is_direct_table, knot_raw_mm
 from prod_recipes import TASKS, LEGACY_TASKS, THRUST_POSITION_COUNT, safe_name
 from prod_analysis import write_csv, PAIR_FIELDS, thrust_force_value, thrust_fit_available, vector_thrust_formula_text
 
@@ -36,7 +39,26 @@ SUMMARY_DIR = '重要数据汇总'
 FORCE_DIR = '齿槽力与摩擦力数据'
 FORCE_REPORT_META = '<meta name="experiment-1-force-report" content="1">'
 CURVE_VIEWER_META = '<meta name="report-curve-viewer" content="3">'
-CATEGORY = {'hall': '位置补偿表数据', 'thrust': '推力系数',
+REPORT_LAYOUT_META = '<meta name="workpiece-report-layout" content="2">'
+
+_COMPACT_REPORT_STYLE = """<style>
+.cal-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13em,1fr));gap:8px 18px;margin:.6em 0}
+.cal-metrics div{border-top:1px solid #dce3eb;padding:.35em 0}
+.cal-metrics dt,.cal-conditions{color:#536579;font-size:.9em}
+.cal-metrics dd{margin:.15em 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+.best-b{color:#b42318;font-weight:700}
+.compact-data{overflow-x:auto;margin:.4em 0}
+.compact-data table{font-size:.92em;font-variant-numeric:tabular-nums;width:100%;border-collapse:collapse}
+.compact-data th,.compact-data td{padding:.25em .55em;white-space:nowrap}
+.compact-data thead th{background:#f1f5f9}
+.compact-data .phase-start{border-left:1px solid #cbd5df}
+.report-detail{margin:.45em 0}
+.report-detail>summary{cursor:pointer;color:#245470}
+.cal-conditions,.flash-proof{margin:.45em 0}
+.flash-proof{color:#157438;font-weight:600}
+</style>"""
+
+CATEGORY = {'hall': '位置补偿表数据', 'thrust_scan': '推力系数测量', 'thrust': '推力系数',
             'phase_hall': '电流影响霍尔', 'elec_alignment': '电角度标定', 'force': FORCE_DIR}
 LAYOUT = 2
 _ROUNDTRIP_AXIS_ID = 'force-roundtrip-by-speed'
@@ -74,6 +96,13 @@ def _overview_plot_version(position_runs):
 
 def _upgrade_hall_speed_plot(folder, result, simulated, comparison_runs, position_runs):
     """Rebuild the combined overview if its position inputs or rendering version change."""
+    force = result.get('force') or {}
+    alignment_plot = folder/'去回程力_水平对齐对比.png'
+    if force.get('alignment') and alignment_plot.is_file():
+        svg = alignment_plot.with_suffix('.svg')
+        if not svg.is_file() or speed_comparison.PLOT_VERSION.encode('ascii') not in svg.read_bytes():
+            write_force_alignment(folder, force, simulated, speed_mm_s=speed_comparison.hall_result_speed(result),
+                                  save_tables=False)
     components = (folder.parent/speed_comparison.RELATIVE_PNG).with_suffix('.json')
     refresh_components = False
     if comparison_runs and components.is_file():
@@ -82,8 +111,7 @@ def _upgrade_hall_speed_plot(folder, result, simulated, comparison_runs, positio
         except (OSError, ValueError):
             previous = {}
         def measured_inputs(runs):
-            return {r['source']: (a.get('input_sha256'), a.get('revision')) for r in runs
-                    if (a := r.get('alignment') or {}).get('status') == 'measured_position'}
+            return {r['source']: (r.get('alignment'), r.get('pairs'), r.get('raw_force')) for r in runs}
         refresh_components = (previous.get('coordinate_mode') != 'symmetric_position_alignment'
                               or measured_inputs(comparison_runs) != measured_inputs(previous.get('runs', [])))
         if refresh_components:
@@ -112,33 +140,21 @@ def hall_report_run_token(record):
     return json.dumps([started, record.get('attempts') or 0, sweep_id], separators=(',', ':'))
 
 
-def _report_force_pairs(pairs):
+def _report_force_pairs(force, key='pairs'):
+    from prod_force_alignment import display_force_segments
+    pairs = force.get(key, [])
+    display = force if key == 'pairs' else dict(force, pairs=pairs)
+    joined_positions = {(p.get('cycle'), p['target_stroke_mm'])
+                        for segment in display_force_segments(display) for p in segment[1:]}
     points = []
-    previous = None
     for pair in sorted(pairs, key=lambda p: p['target_stroke_mm']):
         valid = pair.get('status') == '已配对'
-        joined = bool(previous and valid and previous.get('status') == '已配对'
-                      and previous.get('cycle') == pair.get('cycle'))
-        if joined:
-            for leg in ('forward', 'return'):
-                a = (previous.get('interpolation_sources') or {}).get(leg, [])
-                b = (pair.get('interpolation_sources') or {}).get(leg, [])
-                sa = {str(row.get('capture_segment', '')) for row in a}
-                sb = {str(row.get('capture_segment', '')) for row in b}
-                if not sa or len(sa) != 1 or sa != sb:
-                    joined = False
-                    break
-                ia = [int(row['point_index']) for row in a if row.get('point_index') not in ('', None)]
-                ib = [int(row['point_index']) for row in b if row.get('point_index') not in ('', None)]
-                if not ia or not ib or min(abs(first-second) for first in ia for second in ib) > 1:
-                    joined = False
-                    break
+        joined = valid and (pair.get('cycle'), pair['target_stroke_mm']) in joined_positions
         points.append(dict(x=pair['target_stroke_mm'], valid=valid, joined=joined,
                            forward=pair.get('forward_force_N') if valid else None,
                            backward=pair.get('return_force_N') if valid else None,
                            cogging=pair.get('cogging_force_N') if valid else None,
                            friction=pair.get('friction_force_N') if valid else None))
-        previous = pair
     return points
 
 
@@ -178,8 +194,8 @@ def _report_force_alignment(folder, recipe, simulated, data, *, runs=None):
             # Delay replay is retained for the Hall ADC view only. Both force
             # plots and their CSV use the same spatial pairs as the workpiece.
             snapshot = dict(snapshot, force_alignment=force.get('alignment') or {},
-                            pairs=_report_force_pairs(force.get('pairs', [])),
-                            raw_pairs=(_report_force_pairs(force['raw_pairs'])
+                            pairs=_report_force_pairs(force),
+                            raw_pairs=(_report_force_pairs(force, 'raw_pairs')
                                        if force.get('raw_pairs') else snapshot.get('raw_pairs', [])))
             snapshot['force_coverage'] = {k:sum(p['valid'] for p in snapshot[k]) for k in ('pairs', 'raw_pairs')}
             if run is not None:
@@ -248,6 +264,14 @@ class _ReportAssets:
         key = escape(str(path.with_suffix('')), quote=True)
         return f'<img src="{uri}" alt="{escape(path.stem, quote=True)}" data-plot-key="{key}"{attr}>'+script
 
+    def figure_image(self, relative, figure):
+        from io import BytesIO
+        from prod_report_plot_data import figure_model
+        buffer = BytesIO()
+        figure.savefig(buffer, format='png', dpi=120)
+        self._uris[self.folder/relative] = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+        return self.image(relative, figure_model(figure))
+
 
 _REPORT_SHARING_NOTE = ('<p class="muted">点击图表后，点「多选曲线」即可勾选要一起看的曲线。'
                         '可以先点「清空选择」再勾选，点「全选」可恢复全部曲线。'
@@ -270,7 +294,7 @@ def recipe_caption(recipe):
 
 
 def _is_vector_result(result):
-    return result.get('calibration_schema') == 'force_peak_vector_v1'
+    return result.get('calibration_schema') in VECTOR_SCHEMAS
 
 
 def vector_force_caption(result):
@@ -290,15 +314,485 @@ def _report_tasks(records):
     old_alignment = alignment.get('latest_round') or result.get('calibration_schema') == 'scale_electrical_alignment_v1'
     if old_alignment:
         tasks['elec_alignment'] = '电角度标定（历史吸附法）'
-    if old_alignment or 'thrust' in records or (_is_vector_result(result) and 'force_compensation' not in result):
+    historic = old_alignment or 'thrust' in records or result.get('calibration_schema') in (FIXED, 'force_peak_vector_v1')
+    if historic and 'thrust_scan' not in records:
+        tasks.pop('thrust_scan', None)
+    if 'thrust_scan' in records:
+        order = tuple(TASKS)
+    elif old_alignment or 'thrust' in records or (_is_vector_result(result) and 'force_compensation' not in result):
         order = ('elec_alignment', 'hall', 'thrust', 'phase_hall')
-    else:
+    elif result.get('calibration_schema') in (FIXED, 'force_peak_vector_v1'):
         order = ('hall', 'elec_alignment', 'phase_hall')
+    else:
+        order = tuple(TASKS)
     return [(k, tasks[k]) for k in order if k in tasks] + [(k, v) for k, v in tasks.items() if k not in order]
+
+
+def workpiece_flash_rows(folder, info):
+    """Resolve readbacks for the currently selected workpiece and source measurements."""
+    from prod_stage_flash import phase_uses_scale
+    rows = []
+    hall_rec = info.get('measurements', {}).get('hall') or {}
+    hall_res = hall_rec.get('result') or {}
+    scale_phase = hall_rec.get('state') == 'completed' and phase_uses_scale(hall_res, info.get('recipe'))
+    elec_rec = info.get('measurements', {}).get('elec_alignment') or {}
+    elec_res = elec_rec.get('result') or {}
+
+    preflight = {}
+    receipt_path = Path(folder) / SUMMARY_DIR / '参数下发Flash校验.json'
+    if receipt_path.is_file():
+        try:
+            saved = json.loads(receipt_path.read_text(encoding='utf-8-sig'))
+            if isinstance(saved, dict):
+                preflight = saved
+        except (OSError, ValueError):
+            pass
+    embedded = elec_res.get('preflight_flash') or elec_res.get('preflight_flash_download') or {}
+    if not isinstance(preflight, dict):
+        preflight = {}
+
+    def same_workpiece(receipt):
+        identity = {'serial': info.get('serial'), 'node': (info.get('recipe') or {}).get('motor_id'),
+                    'simulated': info.get('simulated')}
+        return isinstance(receipt, dict) and all(receipt.get(key) in (None, expected)
+            for key, expected in identity.items() if expected is not None)
+
+    if not same_workpiece(preflight):
+        preflight = {}
+    if not same_workpiece(embedded):
+        embedded = {}
+
+    def verified_group(entry, source_task, envelope):
+        source = info.get('measurements', {}).get(source_task) or {}
+        if source.get('state') != 'completed' or not same_workpiece(entry):
+            return {}
+        if not entry.get('verified', entry.get('from_flash') or envelope.get('verified')):
+            return {}
+        stamp = entry.get('timestamp') or envelope.get('timestamp')
+        captured_recipe = source.get('recipe')
+        if captured_recipe and info.get('recipe'):
+            from prod_continue import _core
+            try:
+                if _core(captured_recipe) != _core(info['recipe']):
+                    return {}
+            except ValueError:
+                return {}
+        if not entry.get('source_started') and not stamp:
+            return {}
+        if entry.get('source_started') and source.get('started') != entry['source_started']:
+            return {}
+        if source.get('started') and stamp:
+            try:
+                if datetime.fromisoformat(stamp) < datetime.fromisoformat(source['started']):
+                    return {}
+            except (ValueError, TypeError):
+                return {}
+        return dict(entry, timestamp=stamp or source.get('finished') or '—',
+                    simulated=entry.get('simulated', envelope.get('simulated')))
+
+    def stage_group(key, source_task):
+        evidence = preflight if key in preflight else embedded
+        group = verified_group(evidence.get(key), source_task, evidence)
+        if not group or group.get('source_started'):
+            return group
+        # Older combined receipts have one timestamp and no source-run ID. Also compare
+        # their payload when the original calibration is available in this capture.
+        result = (info['measurements'].get(source_task) or {}).get('result') or {}
+        try:
+            if key == 'position_lut_group10' and result.get('position_lut'):
+                from prod_stage_flash import board_hall_table
+                table = board_hall_table(result)
+                if any(group.get(k) != table.get(k) for k in ('enable', 'count', 'crc32', 'datum')):
+                    return {}
+            if key == 'current_comp_groups2_5' and (result.get('fits') or result.get('nine_point_fit')):
+                from prod_position_protocol import extract_current_comp_groups
+                expected, _ = extract_current_comp_groups(result)
+                actual = group.get('groups') or {}
+                if any(actual.get(str(k), actual.get(k)) != list(v) for k, v in expected.items()):
+                    return {}
+        except (KeyError, ValueError, TypeError):
+            return {}
+        return group
+
+    zero_rec = (info.get('zero_unification') or info.get('position_datum')
+                or preflight.get('zero_unification') or embedded.get('zero_unification'))
+    if not same_workpiece(zero_rec):
+        zero_rec = None
+    datum = info.get('position_datum')
+    rebase_offset = datum.get('adc_rebase_at_mm') if isinstance(datum, dict) else None
+    if rebase_offset is not None and not within_zero_tolerance(float(rebase_offset)):
+        rows.append((
+            '零点统一（0x20E 组 7）', '○ 待回工件零点同步',
+            f'霍尔 ADC 参数在工件相对位置 {float(rebase_offset):+.4f} mm 更新，回到工件零点后重算并回读板端零角。',
+            str(datum.get('timestamp') or '—'),
+        ))
+    elif isinstance(zero_rec, dict) and zero_rec.get('zero_rad') is not None:
+        z_rad = float(zero_rec['zero_rad'])
+        ref_mm = zero_rec.get('reference_mm')
+        ref_note = f'，磁栅绝对 {float(ref_mm):.4f} mm → 0.0000 mm' if ref_mm is not None else ''
+        rows.append((
+            '零点统一（0x20E 组 7）',
+            '✓ 自动设零时已写入 Flash 并回读确认',
+            f'hallZeroAngleRad = {z_rad:+.6f} rad{ref_note}',
+            str(zero_rec.get('timestamp') or '—'),
+        ))
+    else:
+        rows.append(('零点统一（0x20E 组 7）', '○ 尚未记录', '点击“自动设置零点”后统一板端与磁栅零点', '—'))
+
+    hall_profile = hall_res.get('profile') or {}
+    if hall_rec.get('state') == 'completed' and hall_profile:
+        rows.append((
+            '基础霍尔四参数（0x20E 组 6）',
+            '✓ 已写入 Flash 并校验',
+            f"SIN 零偏/幅值={_fmt(hall_profile.get('sin_offset'))}/{_fmt(hall_profile.get('sin_amplitude'))}，"
+            f"COS 零偏/幅值={_fmt(hall_profile.get('cos_offset'))}/{_fmt(hall_profile.get('cos_amplitude'))} counts",
+            str(hall_rec.get('finished') or '—'),
+        ))
+
+    else:
+        rows.append(('基础霍尔四参数（0x20E 组 6）', '○ 待核对', '等待本工件基础霍尔四参数写入并回读', '—'))
+
+    lut = stage_group('position_lut_group10', 'hall')
+    comp = stage_group('current_comp_groups2_5', 'phase_hall')
+    if lut and lut.get('count') and lut.get('crc32') is not None:
+        sim_tag = '【模拟】' if lut.get('simulated') else ''
+        first_check = lut.get('before_stage2_at')
+        stage_note = f'实验 2 前已于 {first_check} 回读。' if first_check else ''
+        limited = lut.get('alignment_range') or {}
+        if limited.get('stroke_mm'):
+            start, end = limited['stroke_mm']
+            stage_note += f'实验 3 局部板表有效范围 {start:g} 至 {end:g} mm。'
+        rows.append((
+            '霍尔位置查表（0x20E 组 10 · 0x0A）',
+            f'✓ {sim_tag}Flash 分段回读一致',
+            f"{stage_note}使能={lut.get('enable')}，点数={lut['count']}（载荷 {lut.get('wire_bytes')} B，0.1 mm/码 int8），CRC32=0x{int(lut['crc32']):08X}",
+            lut['timestamp'],
+        ))
+    elif scale_phase:
+        reference = stage_group('phase_hall_scale_reference', 'hall')
+        detail = ('本工件双通道霍尔位置表与板端组 7 零点已核对' if reference else
+                  '双通道霍尔位置表在上位机使用，开始实验 2 前核对板端组 7 零点')
+        detail += '。实验 3 使用回折前实测区间的一维板表'
+        rows.append(('霍尔位置查表（0x20E 组 10 · 0x0A）', '○ 实验 2 按磁栅定位', detail,
+                     reference.get('timestamp') or '—'))
+    else:
+        rows.append(('霍尔位置查表（0x20E 组 10 · 0x0A）', '○ 待实验 2 开始前下发', '一键流程中，电流对霍尔影响开始前写入位置查表并回读核对', '—'))
+    groups = comp.get('groups') or {}
+    if isinstance(groups, dict) and all(isinstance(groups.get(str(g), groups.get(g)), (tuple, list))
+            and len(groups.get(str(g), groups.get(g))) == 9 for g in (2, 3, 4, 5)):
+        sim_tag = '【模拟】' if comp.get('simulated') else ''
+        det = comp.get('details') or {}
+        ka = (det.get('A') or {}).get('slope_counts_per_A')
+        kb = (det.get('B') or {}).get('slope_counts_per_A')
+        rows.append((
+            '电流补偿九点表（0x20E 组 2～5）', f'✓ {sim_tag}Flash 回读一致',
+            f"过零主耦合中间直线 9 点：A→SIN K={_fmt(ka)} counts/A，B→COS K={_fmt(kb)} counts/A",
+            comp['timestamp'],
+        ))
+    else:
+        rows.append(('电流补偿九点表（0x20E 组 2～5）', '○ 待实验 3 开始前下发', '一键流程中，电角度标定开始前写入电流补偿并回读核对', '—'))
+
+    before_thrust = stage_group('elec_kb_group9', 'elec_alignment')
+    kb_rcpt = before_thrust or verified_group(elec_res.get('kb_flash_receipt'), 'elec_alignment', {})
+    if kb_rcpt.get('from_flash') and all(math.isfinite(_finite_value(kb_rcpt.get(k))) for k in ('k_rad_per_mm', 'b_rad')):
+        sim_tag = '【模拟】' if kb_rcpt.get('simulated') else ''
+        status = '实验 4 前 Flash 回读一致' if before_thrust else '标定完成时已写入 Flash 并回读，待实验 4 前复核'
+        candidate = kb_rcpt.get('candidate_b_deg')
+        angle = f'候选角 {float(candidate):g}°，' if math.isfinite(_finite_value(candidate)) else ''
+        rows.append((
+            '电角度标定 KX+B（0x20E 组 9）', f'✓ {sim_tag}{status}',
+            f"{angle}K = {float(kb_rcpt['k_rad_per_mm']):.6f} rad/mm，B = {float(kb_rcpt['b_rad']):+.6f} rad",
+            str(kb_rcpt.get('timestamp') or elec_rec.get('finished') or '—'),
+        ))
+    else:
+        rows.append(('电角度标定 KX+B（0x20E 组 9）', '○ 待标定完成写入，实验 4 前复核', '电角度标定完成时写入 K、B，推力系数测量开始前复核', '—'))
+
+    resolved = dict(zip(('zero', 'hall', 'lut', 'comp', 'kb'), rows))
+    from prod_stage_flash import load_flash_observations, source_readback_matches
+    for key, obs in load_flash_observations(folder).items():
+        task = {'lut': 'hall', 'comp': 'phase_hall', 'kb': 'elec_alignment'}.get(key)
+        if not task or not source_readback_matches(info, task, obs):
+            continue
+        if (key == 'lut' and scale_phase and obs['status'].startswith('✗')
+                and obs['detail'].startswith('本工件行程末端回折，Sin/Cos 双通道表已在上位机校正位置。')):
+            continue
+        name, status, detail, stamp = resolved[key]
+        try:
+            checked = datetime.fromisoformat(obs['timestamp'])
+            if stamp != '—' and checked < datetime.fromisoformat(stamp):
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        resolved[key] = (name, obs['status'], obs['detail'], obs['timestamp'])
+    return resolved
+
+
+def flash_report_section(folder, info, *, live_path=None):
+    rows = workpiece_flash_rows(folder, info)
+    section = _flash_verification_html(folder, info, rows=rows)
+    if live_path is not None:
+        from prod_flash_live import live_script
+        section = section[:-len('</section>')] + live_script(Path(live_path), info, rows) + '</section>'
+    return section
+
+
+def refresh_local_flash_report(report, folder, info):
+    """Upgrade just this table in an existing local report, preserving the recorded measurement and plots."""
+    from prod_flash_live import atomic_bytes
+    import os
+    report = Path(report)
+    if not report.exists():
+        return False
+    stamp = report.stat()
+    data = report.read_bytes()
+    title = '<h2>板端 Flash 参数下发与回读校验汇总</h2>'.encode()
+    heading = data.find(title)
+    if heading < 0:
+        return False
+    start, end = data.rfind(b'<section', 0, heading), data.find(b'</section>', heading)
+    if start < 0 or end < 0:
+        return False
+    end += len(b'</section>')
+    fresh = flash_report_section(folder, info, live_path=report).encode()
+    if data[start:end] != fresh:
+        now = report.stat()
+        if (now.st_mtime_ns, now.st_size) != (stamp.st_mtime_ns, stamp.st_size):
+            return False
+        atomic_bytes(report, data[:start] + fresh + data[end:])
+        os.utime(report, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    return True
+
+
+def _flash_verification_html(folder, info, *, rows=None):
+    rows = workpiece_flash_rows(folder, info) if rows is None else rows
+    parts = [
+        '<section id="board-flash"><h2>板端 Flash 参数下发与回读校验汇总</h2>',
+        '<table><thead><tr><th>参数项 / 0x20E 组号</th><th>下发与回读状态</th><th>写入与回读确认摘要</th><th>校验时间</th></tr></thead><tbody>',
+    ]
+    for name, status, detail, stamp in rows.values():
+        badge_style = ('color:#15803d;font-weight:bold' if status.startswith('✓') else
+                       'color:#dc2626' if status.startswith('✗') else 'color:#64748b')
+        parts.append(
+            f'<tr><td>{escape(name)}</td><td style="{badge_style}">{escape(status)}</td>'
+            f'<td>{escape(detail)}</td><td>{escape(stamp)}</td></tr>'
+        )
+    parts.append('</tbody></table></section>')
+    return ''.join(parts)
+
+
+def _current_comp_nine_point_html(result):
+    """Render the exact 9-point collinear-through-0 compensation table extracted for Groups 2..5."""
+    try:
+        from prod_position_protocol import extract_current_comp_groups
+        _, details = extract_current_comp_groups(result)
+    except Exception:
+        return ''
+    phases = [details[name] for name in ('A', 'B')]
+    parts = ['<h3>Flash 组 2～5 · 过零主耦合中间直线九点补偿表</h3>',
+             '<div class="compact-data"><table><thead><tr><th rowspan="2">节点</th>']
+    for phase, label in zip(phases, ('A 相 → Hall Sin（组 2/3）', 'B 相 → Hall Cos（组 4/5）')):
+        parts.append(f'<th colspan="2" class="phase-start">{label} · K = '
+                     f'{_fmt(phase["slope_counts_per_A"])} counts/A</th>')
+    parts.append('</tr><tr>' + ('<th class="phase-start">电流 I (A)</th><th>ΔHall (counts)</th>' * 2)
+                 + '</tr></thead><tbody>')
+    for index, (ia, da, ib, db) in enumerate(zip(phases[0]['currents_A'], phases[0]['deltas_counts'],
+                                                  phases[1]['currents_A'], phases[1]['deltas_counts']), 1):
+        parts.append(f'<tr><td>{index}</td><td class="phase-start">{ia:+.5f}</td><td>{da:+.3f}</td>'
+                     f'<td class="phase-start">{ib:+.5f}</td><td>{db:+.3f}</td></tr>')
+    parts.append('</tbody></table></div><details class="report-detail"><summary>补偿斜率与扫描范围</summary>'
+                 '<p>ΔHall = K × I。K 取有效扫描斜率的均值，九个节点关于零点对称。</p>')
+    for label, phase in zip(('A 相 IA/DRV1', 'B 相 IB/DRV2'), phases):
+        if phase.get('slope_min_counts_per_A') is not None:
+            parts.append(f'<p>{label} · 有效扫描 {_fmt(phase.get("sweep_count"))} 条 · '
+                         f'{_fmt(phase["slope_min_counts_per_A"])} ～ '
+                         f'{_fmt(phase.get("slope_max_counts_per_A"))} counts/A</p>')
+    parts.append('</details>')
+    return ''.join(parts)
 
 
 def _vector_section(assets, folder, result):
     base = str(folder) + '/'
+    if result.get('calibration_schema') == KB_B_SWEEP_SCHEMA:
+        scan = result.get('scan') or []
+        cfg = result.get('scan_config') or {}
+        kb_rcpt = result.get('kb_flash_receipt') or {}
+        force_dir = '正向 (+N)' if int(cfg.get('force_sign', 1)) > 0 else '负向 (-N)'
+        speed = result.get('actual_speed_mm_s') or cfg.get('speed_mm_s')
+        metrics = [
+            ('最佳偏置角 B / B_board', f"{_fmt(result.get('best_b_deg'))}°（{_fmt(result.get('best_b_board'))} rad）"),
+            ('板端斜率 K_board', f"{_fmt(result.get('best_k_board'))} rad/mm"),
+            ('固定电周期 P', f"{_fmt(cfg.get('period_mm'))} mm"),
+            ('板端位置比例 slope', _fmt(result.get('board_mm_per_ruler_mm'))),
+            ('最佳平均净推力', f"{_fmt(result.get('best_net_force_N'))} N"),
+            ('去程 / 回程平均净推力', f"{_fmt(result.get('best_forward_mean_N'))} / {_fmt(result.get('best_reverse_mean_N'))} N"),
+        ]
+        if result.get('best_kt_N_per_A') is not None:
+            metrics.append(('等效推力系数 Kt', f"{_fmt(result['best_kt_N_per_A'])} N/A"))
+        if cfg.get('sweep_mode') == 'three_stage_360':
+            steps = ' → '.join(_fmt(cfg.get(k)) + '°' for k in ('coarse_step_deg', 'medium_step_deg', 'fine_step_deg'))
+            peaks = ' → '.join(_fmt(result.get(k)) + '°' for k in ('coarse_best_b_deg', 'medium_best_b_deg', 'best_b_deg'))
+            metrics.extend([('360° 三级扫参步进（粗、中、精）', steps), ('各阶段最佳 B', peaks)])
+        parts = [f'<p class="cal-conditions">电角度标定（Kx+B 往返扫参 · {force_dir}） · '
+                 f'{_fmt(speed)} mm/s · Iq = {_fmt(cfg.get("iq_A", 1.0))} A · 0 A 基线 · 中间 80% 匀速段</p>',
+                 '<dl class="cal-metrics">']
+        for i, (label, value) in enumerate(metrics):
+            emphasis = ' class="best-b"' if i == 0 else ''
+            parts.append(f'<div><dt>{label}</dt><dd{emphasis}>{value}</dd></div>')
+        parts.append('</dl>')
+        if kb_rcpt.get('from_flash'):
+            sim_tag = '【模拟】' if kb_rcpt.get('simulated') else ''
+            parts.append(
+                f"<p class='flash-proof'>✓ {sim_tag}Flash 组 9 写入并回读验证通过："
+                f"K = {float(kb_rcpt['k_rad_per_mm']):.6f} rad/mm，B = {float(kb_rcpt['b_rad']):+.6f} rad"
+                f"（校验时间：{escape(str(kb_rcpt.get('timestamp') or '本次完成'))}）</p>"
+            )
+        if result.get('thermal_pauses'):
+            parts.append(f"<p class='muted'>扫参期间触发板端温度保护并自动冷却续扫 {len(result['thermal_pauses'])} 次。</p>")
+        if scan:
+            if cfg.get('b_reference') == 'ruler_zero':
+                b_formula = '板端 B = rad(候选 B) − K_board × 磁栅零点处的板端位置，折算至 −π 至 π。'
+            elif cfg.get('b_reference') == 'candidate_deg' or cfg.get('b_from_candidate_deg'):
+                b_formula = 'B 由候选角度直接转为弧度，板端按 −π 至 π 表示。'
+            else:
+                b_formula = ''
+            parts.append(f'<details class="report-detail"><summary>B 扫参明细（{len(scan)} 个候选角度）</summary>'
+                         f'<p class="cal-conditions">板端斜率 K = (2π/P)/slope。{b_formula}各角度扣除同方向、同位置的 0 A 基线，'
+                         '按指定推力方向选择平均净推力最大的偏置角。组 9 两项依次为 K_board 和 B_board。</p>'
+                         '<div class="compact-data">')
+            headers = ['候选 B (°)', '去程平均净推力 (N)', '回程平均净推力 (N)', '去回程平均净推力 (N)']
+            keys = ['b_deg', 'forward_mean_N', 'reverse_mean_N', 'net_force_N']
+            if any(row.get('kt_N_per_A') is not None for row in scan):
+                headers.append('等效 Kt (N/A)')
+                keys.append('kt_N_per_A')
+            headers.extend(('实测 Iq (A)', 'K_board (rad/mm)', 'B_board (rad)'))
+            keys.extend(('iq_A', 'k_board_rad_per_mm', 'b_board_rad'))
+            parts.append('<table><thead><tr>' + ''.join('<th>' + h + '</th>' for h in headers) + '</tr></thead><tbody>')
+            for row in scan:
+                winner = row.get('b_deg') == result.get('best_b_deg')
+                cells = [('<td class="best-b">' if winner and k in ('b_deg', 'b_board_rad') else '<td>')
+                         + _fmt(row.get(k)) + '</td>' for k in keys]
+                parts.append('<tr>' + ''.join(cells) + '</tr>')
+            parts.append('</tbody></table></div></details>')
+        sweep_model = None
+        if scan and (assets.folder / folder / 'B扫参曲线.png').is_file():
+            from prod_kb_sweep import save_kb_sweep_plot
+            try:
+                best = next((row for row in scan if row.get('b_deg') == result.get('best_b_deg')), None)
+                sweep_model = save_kb_sweep_plot(None, scan, best, result.get('best_curves') or {},
+                    result.get('actual_speed_mm_s') or cfg.get('speed_mm_s', 1.),
+                    (result.get('recipe') or {}).get('serial', ''),
+                    sim_lut_info={'table': result['elec_angle_lut']} if result.get('elec_angle_lut') else None,
+                    iq_A=cfg.get('iq_A', 1.))
+            except (ImportError, KeyError, TypeError, ValueError, IndexError):
+                pass  # An older record may contain only the exported picture.
+        parts.append(assets.image(base + 'B扫参曲线.png', sweep_model))
+        links = (
+            ('结果.json', '结果 JSON'),
+            ('B扫参汇总.csv', 'B 扫参汇总 CSV'),
+            ('B扫参曲线.png', 'B 扫参曲线图'),
+            ('推力曲线.csv', '逐点往返推力明细 CSV'),
+            ('电角度KB写板回读.json', 'Flash 组 9 写板回读记录'),
+        )
+        parts.append('<p>' + ''.join(assets.link(base + f, t, sweep_model if f == 'B扫参曲线.png' else None)
+            for f, t in links if (assets.folder / folder / f).is_file()) + '</p>')
+        return ''.join(parts)
+    if result.get('calibration_schema') == KB_SWEEP_SCHEMA:
+        from prod_kb_sweep import SWEEP_ANGLE_FIG, SWEEP_TRIALS_CSV, station_report_models
+        try:
+            models = station_report_models(assets.folder / folder, result)
+        except (ImportError, OSError, KeyError, TypeError, ValueError):
+            models = {}  # Some archived experiments retained only their pictures.
+        fit = result.get('fit') or {}
+        thrust_fit = result.get('thrust_fit') or {}
+        positions = result.get('positions') or []
+        kb_rcpt = result.get('kb_flash_receipt') or {}
+        parts = [
+            '<h3>电角度标定（扫参法 KX+B · 正向推力最大）</h3>',
+            '<p>零点已在“自动设置零点”时完成统一；进入本项前在统一测试固件确认后，已将 0.1 mm/码 霍尔位置查表（组 10 <code>0x0A</code>）'
+            '与过零主耦合中间直线九点电流补偿（组 2～5）下发至电机 Flash 并回读校验；随后按电机固定电周期通过 <code>0x207</code> 闭环 Iq '
+            '在多位置粗扫（30°）+ 中扫（5°）+ 精扫（1°）寻找<strong>正向出力最大</strong>的偏置角 B_i，取圆周均值作为全局偏置 B 并写入 Flash 组 9。</p>',
+        ]
+        if fit.get('valid'):
+            parts.append(
+                '<table><thead><tr><th>核心参数</th><th>标定数值</th><th>物理与公式含义</th></tr></thead><tbody>'
+                f"<tr><td>固定电周期 P</td><td>{_fmt(fit.get('electrical_period_mm'))} mm</td><td>电机固有磁极周期（大 13.2 / 中 14.0 / 小 12.4 mm）</td></tr>"
+                f"<tr><td>固定斜率 K</td><td>{_fmt(fit.get('slope_zeroed_deg_per_mm'))} °/mm（{_fmt(fit.get('slope_zeroed_rad_per_mm'))} rad/mm）</td><td>固定为 360°/P（弧度制 2π/P），写入 Flash 组 9 第 1 项</td></tr>"
+                f"<tr><td>全局标定偏置 B</td><td>{_fmt(fit.get('intercept_at_zero_deg'))} °（{_fmt(fit.get('intercept_at_zero_rad'))} rad）</td><td>各扫参位置实测正向力最大偏置 B_i 的圆周均值，写入 Flash 组 9 第 2 项</td></tr>"
+                f"<tr><td>多位置偏置残差 RMSE / 最大偏差</td><td>{_fmt(fit.get('rmse_deg'))} ° / {_fmt(fit.get('max_abs_error_deg'))} °</td><td>各测点实测最优偏置 B_i 相对全局 B 的偏差统计（越小一致性越好）</td></tr>"
+                '</tbody></table>'
+            )
+        elif fit.get('reason'):
+            parts.append('<p>' + escape(str(fit['reason'])) + '</p>')
+        if kb_rcpt.get('from_flash'):
+            sim_tag = '【模拟】' if kb_rcpt.get('simulated') else ''
+            parts.append(
+                f"<p style='color:#15803d;font-weight:bold'>✓ {sim_tag}Flash 组 9 写入并回读验证通过："
+                f"K = {float(kb_rcpt['k_rad_per_mm']):.6f} rad/mm，B = {float(kb_rcpt['b_rad']):+.6f} rad"
+                f"（校验时间：{escape(str(kb_rcpt.get('timestamp') or '本次完成'))}）</p>"
+            )
+        if fit.get('points_detail'):
+            headers = (
+                '目标磁栅位置 (mm)',
+                '查表后霍尔位置 X (mm)',
+                '断电基线力 F_off (N)',
+                '最大正向通电力 F_on (N)',
+                '净正向推力 F_on−F_off (N)',
+                '本点实测最优偏置 B_i (°)',
+                '本点实测电角度 θe_实测=K·X+B_i (°)',
+                'KX+B公式计算电角度 θe_公式=K·X+B (°)',
+                '偏置残差 B_i−B (°)',
+            )
+            parts.append('<table><thead><tr>' + ''.join('<th>' + h + '</th>' for h in headers) + '</tr></thead><tbody>')
+            for pt in fit['points_detail']:
+                meas_e = pt.get('measured_elec_angle_deg', pt.get('theta_e_unwrapped_deg'))
+                form_e = pt.get('formula_elec_angle_deg', pt.get('predicted_deg'))
+                vals = (
+                    pt.get('target_mm'), pt.get('position_mm'), pt.get('force_off_N'),
+                    pt.get('force_on_N'), pt.get('net_force_N'), pt.get('optimal_b_deg'),
+                    meas_e, form_e, pt.get('residual_deg'),
+                )
+                parts.append('<tr>' + ''.join('<td>' + _fmt(v) + '</td>' for v in vals) + '</tr>')
+            parts.append('</tbody></table>')
+            parts.append(
+                '<p class="muted">列含义说明：“本点实测电角度 θe_实测”为该测点扫参得到正向力最大时的实际电角度（K·X + B_i）；'
+                '“KX+B公式计算电角度 θe_公式”为代入最终写入 Flash 的全局 K、B 公式计算值（K·X + B）；二者之差即为偏置残差 B_i − B。</p>'
+            )
+        parts.extend([
+            assets.image(base + SWEEP_ANGLE_FIG + '.png', models.get(SWEEP_ANGLE_FIG)),
+            assets.image(base + '电角度拟合残差' + '.png', models.get('电角度拟合残差')),
+            assets.image(base + '扫描力曲线' + '.png', models.get('扫描力曲线')),
+            '<h3>八位置推力系数（Flash 参数实时闭环实测）</h3>',
+        ])
+        if positions:
+            parts.append('<table><thead><tr><th>位置</th><th>目标 mm</th><th>实测 mm</th>'
+                         '<th>Kt / (N/A)</th><th>截距 / N</th><th>R²</th></tr></thead><tbody>')
+            for pos in positions:
+                kt = pos.get('kt') or {}
+                parts.append(
+                    f"<tr><td>{escape(str(pos.get('name', '')))}</td><td>{_fmt(pos.get('target_mm'))}</td>"
+                    f"<td>{_fmt(pos.get('position_mm'))}</td><td>{_fmt(kt.get('kt_N_per_A'))}</td>"
+                    f"<td>{_fmt(kt.get('intercept_N'))}</td><td>{_fmt(kt.get('r2'))}</td></tr>"
+                )
+            parts.append('</tbody></table>')
+        if thrust_fit.get('valid'):
+            parts.append(
+                f"<p>八位置平均 |Kt| = {_fmt(thrust_fit.get('mean_abs_kt_N_per_A'))} N/A"
+                f"（有符号均值 {_fmt(thrust_fit.get('signed_mean_kt_N_per_A'))} N/A），"
+                f"二次拟合 RMSE {_fmt(thrust_fit.get('rmse_N_per_A'))} N/A。</p>"
+            )
+        parts.append(assets.image(base + '位置推力系数' + '.png', models.get('位置推力系数')))
+        links = (
+            ('结果.json', '结果 JSON'),
+            ('fit.json', '电角度 K/B 参数'),
+            ('各位置电角度标定明细.csv', '各位置电角度标定明细（中文列名）'),
+            (SWEEP_TRIALS_CSV, '扫参逐角明细'),
+            ('电角度峰值.csv', '各位置最优偏置原始字段'),
+            ('八位置推力系数.csv', '八位置推力系数'),
+            ('八位置电流档位.csv', '八位置电流档位明细'),
+            ('推力系数拟合.json', '推力系数拟合参数'),
+        )
+        parts.append('<p>' + ''.join(assets.link(base + f, t) for f, t in links) + '</p>')
+        return ''.join(parts)
     models = {}
     if any((assets.folder/folder/name).is_file() for name in
            ('电角度标定_磁栅.png', '电角度拟合残差.png', '位置推力系数.png', '扫描力曲线.png')):
@@ -314,8 +808,15 @@ def _vector_section(assets, folder, result):
     thrust_fit = result.get('thrust_fit') or {}
     compensation = result.get('force_compensation') or {}
     pending = compensation.get('state') == 'pending'
-    parts = ['<h3>电角度标定</h3>', '<p>'+escape(vector_force_caption(result))+'。</p>']
-    if compensation.get('state') == 'applied':
+    fixed = result.get('calibration_schema') == FIXED
+    angle_name = FIGURE if fixed else '电角度标定_磁栅'
+    parts = ['<h3>电角度标定</h3>']
+    if fixed:
+        parts.append('<p>对拖逐点停稳，每个候选偏置先测断电基线，再在相同矢量电流幅值下测力。'
+                     '按通电减断电的最负净推力选角，横轴为同点断电时查表补偿后的霍尔位置。</p>')
+    else:
+        parts.append('<p>'+escape(vector_force_caption(result))+'。</p>')
+    if not fixed and compensation.get('state') == 'applied':
         parts.append('<p>在实测位置对基线做线性插值。去程扣除齿槽力与有符号摩擦力之和，'
                      '回程扣除两者之差。使用校正后的去回程力重新取峰。</p>')
         lo, hi = compensation.get('min_position_mm'), compensation.get('max_position_mm')
@@ -323,7 +824,7 @@ def _vector_section(assets, folder, result):
             parts.append(f'<p>基线覆盖 {_fmt(lo)} 至 {_fmt(hi)} mm，'
                          f'共 {_fmt(compensation.get("baseline_points"))} 个基线位置，'
                          f'{_fmt(compensation.get("valid_samples"))} 个有效匀速样本。</p>')
-    elif pending:
+    elif pending and not fixed:
         parts.append('<p>电角度为本次原始力的暂算结果。'+escape(str(compensation.get('reason') or ''))+'</p>')
     if fit.get('valid'):
         parts.append('<p>以工件零点为参考，位置 x 的单位为 mm。θ(x) = '
@@ -333,12 +834,24 @@ def _vector_section(assets, folder, result):
                      + _fmt(fit.get('rmse_deg')) + '°。</p>')
     elif fit.get('reason'):
         parts.append('<p>' + escape(str(fit['reason'])) + '</p>')
-    parts.extend([image('电角度标定_磁栅'), image('电角度拟合残差'),
+    if fixed and fit.get('points_detail'):
+        headers = ('补偿后位置 mm', '最负净推力 N', '最优电角度 °（展开）', '固定斜率预测 °', '残差 °')
+        fields = ('position_mm', 'net_force_N', 'theta_e_unwrapped_deg', 'predicted_deg', 'residual_deg')
+        parts.append('<table><thead><tr>'+''.join('<th>'+s+'</th>' for s in headers)+'</tr></thead><tbody>')
+        for point in fit['points_detail']:
+            parts.append('<tr>'+''.join('<td>'+_fmt(point[key])+'</td>' for key in fields)+'</tr>')
+        parts.append('</tbody></table>')
+    parts.extend([image(angle_name), image('电角度拟合残差'),
                   '<h3>八位置推力系数</h3>'])
     angle_links = (('结果.json', '联合测量结果'), ('fit.json', '电角度拟合参数'), ('电角度峰值.csv', '电角度测点'),
-                   ('电角度标定_磁栅.svg', 'D 轴电角度与磁栅位置矢量图') if compensation
+                   (angle_name+'.svg', '定点电角度与负向净推力') if fixed
+                   else ('电角度标定_磁栅.svg', 'D 轴电角度与磁栅位置矢量图') if compensation
                    else ('电角度标定_磁栅.svg', '电角度与磁栅位置矢量图'),
                    ('电角度拟合残差.svg', '电角度拟合残差矢量图'))
+    if fixed:
+        from prod_angle_resume import capture_dir
+        raw_rel = capture_dir(assets.folder/folder).resolve().relative_to((assets.folder/folder).resolve()).as_posix()
+        angle_links += ((raw_rel+'/'+TRIALS, '每点全部偏置、基线、电流与净推力'),)
     if pending:
         parts.extend(['<p>推力系数等候同工件的有效基线。</p>', image('扫描力曲线'),
                       '<p>'+''.join(assets.link(base+file, title) for file, title in angle_links)+'</p>'])
@@ -371,11 +884,225 @@ def _vector_section(assets, folder, result):
     return ''.join(parts)
 
 
+def current_retest_html(result, folder=None):
+    audit = result.get('current_retest')
+    if not audit:
+        return ''
+    parts = [f"<p>原始缺电流 {audit['original_missing']} 点，已补测 {audit['recovered']} 点，待补测 {audit['pending']} 点。"
+             f"补测按同一电角度和行程方向匹配，磁栅位置允许偏差 ±{audit['tolerance_mm']:g} mm。</p>"]
+    gap = (result.get('scan_config') or {}).get('pair_gap_s')
+    if gap and audit['points']:
+        parts.append(f'<p>同一力点两侧的电流回读允许间隔为 {1000*gap:g} ms。缺测原因和实际间隔见下表。</p>')
+        if folder is not None:
+            from bench_current_retest import renewal_gap_evidence
+            from prod_vector_resume import acquisition_groups
+            evidence = [item for raw, points in acquisition_groups(folder/'自动往返原始数据', audit['points'])
+                        for item in renewal_gap_evidence(raw, points, gap)]
+            for angle, direction, ms, count in evidence:
+                leg = '去程' if direction == 'forward' else '回程'
+                parts.append(f'<p>{angle:g}° {leg}有 {count} 个缺电流点落在同一个 {ms:.1f} ms 回读间隔内。'
+                             '命令日志显示，两次同一矢量的励磁续期之间未发送独立电流查询。</p>')
+    if audit['points']:
+        parts.append('<details><summary>查看缺测原因和补测取值</summary><table><tr><th>角度 / 方向</th><th>原测位置 mm</th>'
+                     '<th>缺测原因</th><th>回读间隔 ms</th><th>状态</th><th>补测位置 mm</th><th>补测电流 A</th><th>原测 / 补测序号</th></tr>')
+        for p in audit['points']:
+            leg = '去程' if p['leg'] == 'forward' else '回程'
+            values = [f"{p['command_deg']:g}° {leg}", _fmt(p.get('position_mm')), p['reason'], _fmt(p.get('pwm_gap_ms')), p['status'],
+                      _fmt(p.get('source_position_mm')), _fmt(p.get('current_A')),
+                      f"{p['point_index']} / {p.get('source_run') or ''} {p.get('source_index','—')}"]
+            parts.append('<tr>'+''.join('<td>'+escape(str(v))+'</td>' for v in values)+'</tr>')
+        parts.append('</table></details>')
+    if audit['pending']:
+        if result.get('measurement_schema') == 'roundtrip_peak_thrust_v1':
+            parts.append('<p>本项会自动补测。仍有缺项时，恢复本工件零点后可点击本项“继续”。</p>')
+        else:
+            parts.append('<p>恢复本工件零点后，可在对应实验页点击“补测缺失电流”。</p>')
+    return ''.join(parts)
+
+
+def _label_force_peaks(ax, labels):
+    """Place angle labels beside their actual peaks, including coincident peaks."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.transforms import Bbox
+
+    canvas = FigureCanvasAgg(ax.figure)
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    scale = ax.figure.dpi / 72
+    bounds = ax.bbox.padded(-2)
+    font = FontProperties(size=9)
+    anchors = [(ax.transData.transform(xy), xy, angle, series, color) for xy, angle, series, color in labels]
+    occupied = [Bbox.from_bounds(x-4*scale, y-4*scale, 8*scale, 8*scale) for (x,y), *_ in anchors]
+    row_offsets = [0] + [sign * 13 * row for row in range(1, len(labels)) for sign in (1, -1)]
+    for (x, y), xy, angle, series, color in anchors:
+        width = renderer.get_text_width_height_descent(angle, font, ismath=False)[0]
+        options = []
+        for dy in row_offsets:
+            for dx in (8, -8):
+                left = x + dx*scale - (width if dx < 0 else 0)
+                box = Bbox.from_bounds(left, y+(dy-6)*scale, width, 12*scale).padded(scale)
+                inside = bounds.contains(*box.min) and bounds.contains(*box.max)
+                options.append(((not inside, box.count_overlaps(occupied)), dx, dy, box))
+        _, dx, dy, box = min(options, key=lambda item: item[0])
+        occupied.append(box)
+        note = ax.annotate(angle, xy, xytext=(dx,dy), textcoords='offset points', va='center',
+                           ha='left' if dx > 0 else 'right', fontproperties=font, color=color,
+                           arrowprops=dict(arrowstyle='-', color=color, lw=.65, shrinkA=1, shrinkB=4),
+                           gid='point-label:'+series)
+        note.set_in_layout(False)
+
+
+def _peak_position_chart(assets, folder, result):
+    from matplotlib import rc_context
+    from matplotlib.figure import Figure
+
+    peaks = [p for p in result.get('angle_peaks', ())
+             if all(isinstance(p.get(k), (float, int)) and math.isfinite(p[k]) for k in ('position_mm', 'mean_force_N'))]
+    skipped = sorted(p['command_deg'] for p in result.get('skipped_angles', ()))
+    if not peaks and not skipped:
+        return ''
+    from prod_thrust_scan import draw_angle_peak_panels
+    angles = (result.get('scan_config') or {}).get('angles_deg') or sorted({p['command_deg'] for p in peaks} | set(skipped))
+    title = '取峰区间内的力峰分布'
+    image_path = Path(folder)/'各角度峰值、推力系数与峰位置.png'
+    selected_angle = (result.get('selected_peak') or {}).get('command_deg')
+    bounds = result.get('peak_window_mm')
+    if peaks:
+        positions = [p['position_mm'] for p in peaks]
+        lo, hi = min(positions), max(positions)
+        margin = max(.001, (hi-lo)*.10) if hi > lo else .05
+        bounds = (lo-margin, hi+margin)
+    elif not bounds:
+        cfg = result.get('scan_config') or {}
+        positions = [cfg.get('start_mm'), cfg.get('end_mm')]
+        positions.extend(p.get('position_mm') for p in result.get('force_preview') or ())
+        positions = [x for x in positions if x is not None and math.isfinite(x)]
+        if positions:
+            bounds = (min(positions), max(positions))
+    with rc_context({'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'DejaVu Sans'], 'axes.unicode_minus': False}):
+        fig = Figure(figsize=(11.1, 3.25), layout='constrained')
+        force_ax, kt_ax, ax = fig.subplots(1, 3)
+        draw_angle_peak_panels((force_ax, kt_ax), angles, result, compact=True)
+        ax.set_gid('peak-positions')
+        ax.set_title(('【模拟数据】' if result.get('simulated') else '')+title, loc='left', pad=12)
+        ax.set(xlabel='峰位置（磁栅相对位置） / mm', ylabel='去回程平均力 / N')
+        if bounds and bounds[0] < bounds[1]:
+            ax.set_xlim(*bounds)
+        ax.grid(alpha=.20)
+        if peaks:
+            labels = []
+            for point in peaks:
+                position, force = point['position_mm'], point['mean_force_N']
+                angle = f"{point['command_deg']:g}°"
+                final = point['command_deg'] == selected_angle
+                series = angle+'（最终取值）' if final else angle
+                color = '#aa2539' if final else '#176a65'
+                ax.plot(position, force, linestyle='none', marker='D' if final else 'o', color=color,
+                        markersize=7 if final else 5, zorder=4 if final else 3, clip_on=False, label=series)
+                labels.append(((position, force), angle, series, color))
+            ax.margins(y=.18)
+            ax.ticklabel_format(axis='both', style='plain', useOffset=False)
+            _label_force_peaks(ax, labels)
+        else:
+            ax.set_yticks([])
+            ax.text(.5, .5, '取值区间内无峰', ha='center', va='center', transform=ax.transAxes)
+        image = assets.figure_image(image_path, fig)
+        fig.clear()
+    caption = '红色菱形为最终取值点。' if selected_angle is not None else ''
+    if skipped:
+        caption += '无峰角度为 '+'、'.join(f'{a:g}°' for a in skipped)+'。'
+    return image+'<p>'+caption+assets.link(image_path, '下载三联图（PNG）')+'</p>'
+
+
+def _thrust_scan_section(assets, folder, result):
+    from prod_thrust_scan import FORCE_PLOT, KT_PLOT, PEAK_FILE, PAIR_FILE, angle_decisions, read_pairs, thrust_plots
+    path = assets.folder/folder
+    decisions = angle_decisions(result)
+    window = result.get('peak_window_mm')
+    parts = []
+    chosen = result.get('selected_peak')
+    if decisions:
+        fields = (('command_deg','给定角 °'), ('position_mm','峰位置 mm'), ('pair_count','区间内配对点数' if window else '配对点数'),
+                  ('forward_force_N','去程力 N'), ('reverse_force_N','回程力 N'), ('mean_force_N','平均力 N'),
+                  ('forward_current_A','去程电流 A'), ('reverse_current_A','回程电流 A'),
+                  ('mean_current_A','平均电流 A'), ('kt_N_per_A','Kt (N/A)'))
+        parts.append('<div style="overflow-x:auto"><table><thead><tr>'+''.join('<th>'+label+'</th>' for _,label in fields)
+                     +'<th>取值</th></tr></thead><tbody>')
+        for p in decisions:
+            final = p == chosen
+            cells = ''.join('<td>'+(format(p[key], '.7g') if p.get(key) is not None else '—')+'</td>' for key, _ in fields)
+            verdict = ('无峰：'+escape(p['skip_reason']) if 'skip_reason' in p else
+                       '最终力峰（待补测电流）' if final and p.get('kt_N_per_A') is None else
+                       '<b>最终采用</b>' if final else '本角度峰值')
+            parts.append(('<tr style="background:#e2f3e9">' if final else '<tr>') + cells
+                         + '<td>'+verdict+'</td></tr>')
+        parts.append('</tbody></table></div>')
+    if chosen and chosen.get('kt_N_per_A') is not None:
+        p = chosen
+        parts.append(f"<p><b>最终计算</b>　{p['command_deg']:g}°，x = {p['position_mm']:.7g} mm。"
+                     f"F平均 = ({p['forward_force_N']:.7g} + {p['reverse_force_N']:.7g}) / 2 = {p['mean_force_N']:.7g} N。"
+                     f"I平均 = ({p['forward_current_A']:.7g} + {p['reverse_current_A']:.7g}) / 2 = {p['mean_current_A']:.7g} A。"
+                     f"Kt = {p['mean_force_N']:.7g} / {p['mean_current_A']:.7g} = <b>{p['kt_N_per_A']:.7g} N/A</b>。</p>")
+    if result.get('force_pairing'):
+        intervals = result.get('force_intervals') or []
+        if intervals:
+            parts.append('<details class="report-detail"><summary>去回程力缺口与补测区间</summary><table><thead><tr><th>电角度</th>'
+                         '<th>方向</th><th>初测缺口 / mm</th><th>缺口原因</th><th>补测取力</th></tr></thead><tbody>')
+            for event in intervals:
+                direction = '去程' if event['leg'] == 'forward' else '回程'
+                status = '待补测，缺口保留'
+                if event['attempt'] is not None:
+                    status = f"第 {event['attempt']} 次补测，区间内 {event['sample_count']} 个实测位置"
+                    if event.get('current_pending'):
+                        status += '，补点电流待补测'
+                parts.append(f"<tr><td>{event['command_deg']:g}°</td><td>{direction}</td>"
+                             f"<td>{event['lo_mm']:.4f} 至 {event['hi_mm']:.4f}</td>"
+                             f"<td>{escape(event.get('reason',''))}</td><td>{status}</td></tr>")
+            parts.append('</tbody></table></details>')
+        if result.get('force_retest_angles'):
+            parts.append('<p>本项按缺失角度自动补测。仍有缺项时可恢复本工件零点，点击本项“继续”。</p>')
+    audit = result.get('current_retest') or {}
+    if audit.get('original_missing') or audit.get('pending') or audit.get('points'):
+        parts.append('<details class="report-detail"><summary>电流补测记录'
+                     f'（待补测 {int(audit.get("pending") or 0)} 点）</summary>'
+                     + current_retest_html(result, path) + '</details>')
+    models = {}
+    if (path/PAIR_FILE).is_file():
+        try:
+            models = thrust_plots(path, result, read_pairs(path), models_only=True, force_only=True)
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            pass  # The saved chart remains available when the point table is incomplete.
+    parts.append(assets.image(Path(folder)/(FORCE_PLOT+'.png'), models.get(FORCE_PLOT)))
+    overview = _peak_position_chart(assets, folder, result)
+    parts.append(overview or assets.image(Path(folder)/(KT_PLOT+'.png')))
+    if not decisions and (result.get('scan_config') or {}).get('angles_deg'):
+        recorded = '、'.join(f'{a:g}°' for a in result['scan_config']['angles_deg'])
+        parts.append(f'<p class="muted">记录角度 {recorded} · 暂无峰值数据</p>')
+    parts.append('<p>'+''.join(assets.link(Path(folder)/name, label) for name, label in
+                 (('自动往返原始数据/points.csv', '下载全部原始力点与采样状态'), (PAIR_FILE, '下载全部位置的去回程力与平均值'), (PEAK_FILE, '下载各角度取峰明细'), ('结果.json', '推力系数结果 JSON')))+'</p>')
+    return ''.join(parts)
+
+
+def _show_result_summary(task, result):
+    if not result.get('summary') or result.get('calibration_schema') == KB_B_SWEEP_SCHEMA:
+        return False
+    return task != 'thrust_scan' or not (result.get('angle_peaks') or result.get('skipped_angles'))
+
+
+def _report_note(task, note):
+    if task == 'hall' and note == '未配置产品误差公差；显示测量与验证结果，不判定产品合格':
+        return '霍尔位置误差的产品公差尚未配置，此处列示测量与验证数值。'
+    return note
+
+
 def quality_caption(task, record):
     """Keep a generated current/Hall regression separate from model validation."""
     if record.get('state') != 'completed':
         return '—'
     result = record.get('result') or {}
+    if task == 'thrust_scan' and (result.get('current_retest') or {}).get('pending'):
+        return '电流待补测'
     if task == 'elec_alignment' and (result.get('force_compensation') or {}).get('state') == 'pending':
         return '等待齿槽力与摩擦力基线'
     if task == 'phase_hall' and result.get('quality_assessment', 'not_assessed') == 'not_assessed':
@@ -383,12 +1110,6 @@ def quality_caption(task, record):
         # quality_valid flag only meant that regressions could be computed.
         return '质量未判定（请核对曲线与残差）'
     return '检查通过（非产品判定）' if record.get('quality_valid') else '需复核'
-
-
-def _report_note(task, note):
-    if task == 'hall' and note == '未配置产品误差公差；显示测量与验证结果，不判定产品合格':
-        return '霍尔位置误差的产品公差尚未配置，此处列示测量与验证数值。'
-    return note
 
 
 def record_layout(folder):
@@ -449,6 +1170,11 @@ class Workpiece:
             # Preflight for a single-experiment replacement must be read-only:
             # cancelling the dialog must not migrate results or rewrite reports.
             if not refresh:
+                if task == 'hall' and record.get('state') == 'completed' and record.get('result'):
+                    from prod_workflow import spatial_hall_result
+                    checked = spatial_hall_result(record['result'], task_folder, only_if_coverage_stale=True)
+                    if checked is not record['result']:
+                        record.update(result=checked, quality_valid=checked['quality_valid'])
                 continue
             if record.get('state')=='running':
                 record.update(state='stopped',error='上次运行中断；原始数据与断点已保留',quality_valid=False)
@@ -463,6 +1189,11 @@ class Workpiece:
                 except (OSError, json.JSONDecodeError):
                     result=None
                 if isinstance(result, dict):
+                    if task == 'thrust_scan':
+                        from prod_thrust_scan import refresh_force_samples
+                        result = refresh_force_samples(task_folder, result, obj.recipe_for(task).get('profile'))
+                        if result.get('peak_window_mm') and result.get('error'):
+                            record.update(state='failed', error=result['error'])
                     # Migrate older current/Hall records on read so the
                     # important-data page can show the nine-point table even
                     # when the measurement predates this report feature.
@@ -497,6 +1228,25 @@ class Workpiece:
                                 write_csv(task_folder/'齿槽力_摩擦力.csv', force['pairs'], PAIR_FIELDS)
                             save_json(result_file, upgraded)
                             result = upgraded
+                    if task == 'hall' and result.get('hall_fitted') and result.get('host_adc_path'):
+                        from prod_calibration import medium_hall_return_note
+                        note = medium_hall_return_note(result, obj.recipe_for(task))
+                        if note and note not in result.get('summary', ''):
+                            result = dict(result, summary=result.get('summary', '')+'\n'+note, limits_configured=False)
+                            save_json(result_file, result)
+                        if note and (not result.get('alignment_position_lut') or not all(
+                                (task_folder/name).is_file() for name in ('位置补偿表.csv', '位置补偿表_0x0A下发预览.json'))):
+                            from prod_stage_flash import alignment_hall_table
+                            try:
+                                table = alignment_hall_table(result, obj.recipe_for(task), task_folder, simulated=obj.simulate)
+                            except (OSError, ValueError, KeyError, TypeError):
+                                pass  # The measured host result remains readable; preflight reports the exact issue.
+                            else:
+                                write_direct_position_table(task_folder, table)
+                                notes = [item for item in result.get('notes', [])
+                                         if not (isinstance(item, str) and item.startswith(MISSING_PREFIX_NOTE))]
+                                result = dict(result, alignment_position_lut=table, notes=notes)
+                                save_json(result_file, result)
                     record['result']=result
                     record['quality_valid']=bool(result.get('quality_valid'))
                     # A worker can finish writing its result just after the UI
@@ -556,33 +1306,31 @@ class Workpiece:
 
     def resume(self,task):
         record=self.data['measurements'].get(task)
-        if record is None or task not in ('thrust','hall','phase_hall','elec_alignment') or record.get('state') not in ('failed','stopped'):
+        if record is None or task not in (*TASKS, 'thrust') or record.get('state') not in ('failed','stopped'):
             raise ValueError('本项没有需要继续的断点；已完成或尚未开始的项目不能续测')
         if self.layout == 2 and record.get('folder') not in category_names(task):
             raise ValueError('该记录不是当前输出结构，不能续测')
         folder=(self.folder/record['folder']).resolve()
         if folder.parent!=self.folder:
             raise ValueError('工件记录包含无效任务路径')
-        if (task == 'elec_alignment' and not (folder/'自动往返原始数据').is_dir()
-                and (record.get('latest_round') or (record.get('result') or {}).get('round_id'))):
-            # Historical adsorption measurements have no fixed-vector round trips to reuse.
-            return self.start(task)
         if task=='thrust':
             if not (folder/'推力断点.json').is_file():
                 raise ValueError('未找到推力断点文件')
         elif task=='phase_hall':
             if not (folder/'电流霍尔断点.json').is_file() and not (folder/'config.json').is_file():
                 raise ValueError('未找到电流霍尔断点或原采集配置')
-        elif task == 'hall' and (folder/'三档往返.json').is_file():
+        elif task=='hall' and (folder/'三档往返.json').is_file():
             from prod_force_sweep import load_plan
             load_plan(folder)  # At a speed boundary the next pass may have no raw file yet.
-        elif task == 'hall':
+        elif task=='hall':
             points=folder/'原始数据'/'hall_step_points.csv'
             if not points.is_file():
                 raise ValueError('未找到霍尔联测断点；上次没有完成任何测点，请重新开始测量')
             with points.open(encoding='utf-8-sig',newline='') as handle:
                 if not list(csv.DictReader(handle)):
                     raise ValueError('上次没有完成任何测点，不能从断点继续')
+        from prod_timing import prepare_timed_resume
+        prepare_timed_resume(record)
         record.update(state='running',error='',attempts=record.get('attempts',1)+1)
         self._save_measurement_change(task if task == 'hall' else None)
         return folder
@@ -611,7 +1359,7 @@ class Workpiece:
         if motion_origin is not None:self.data['origin_motion']=motion_origin
         self.save()
 
-    def start(self, task):
+    def start(self, task, *, standalone=False):
         if self.layout == 2:
             if task not in CATEGORY:
                 raise ValueError('未知测量项目')
@@ -638,15 +1386,15 @@ class Workpiece:
                 self._archive_category(self.folder/FORCE_DIR)
             folder.mkdir(parents=True, exist_ok=True)
             self.data['measurements'][task] = dict(
-                state='running', title={**LEGACY_TASKS,**TASKS}[task], folder=CATEGORY[task],
-                started=datetime.now().isoformat(timespec='seconds'),
+                state='running', standalone=standalone, title={**LEGACY_TASKS,**TASKS}[task], folder=CATEGORY[task],
+                started=datetime.now().isoformat(timespec='microseconds'),
                 attempts=int(previous.get('attempts', 0))+1, **self._capture_context())
             self._save_measurement_change(task if task == 'hall' else None)
             return folder
         folder = self.folder/(task+'_'+datetime.now().strftime('%H%M%S_%f'))
         folder.mkdir()
-        self.data['measurements'][task] = dict(state='running', title={**LEGACY_TASKS,**TASKS}[task], folder=folder.name,
-                                              started=datetime.now().isoformat(timespec='seconds'), **self._capture_context())
+        self.data['measurements'][task] = dict(state='running', standalone=standalone, title={**LEGACY_TASKS,**TASKS}[task], folder=folder.name,
+                                              started=datetime.now().isoformat(timespec='microseconds'), **self._capture_context())
         self._save_measurement_change(task if task == 'hall' else None)
         return folder
 
@@ -664,7 +1412,11 @@ class Workpiece:
             self.save()
 
     def complete(self, job):
+        from prod_timing import save_elapsed
         record = self.data['measurements'][job.task]
+        save_elapsed(record, job)
+        if job.task == 'thrust_scan' and job.state == 'completed':
+            record.pop('current_retest_active', None)
         record.update(state=job.state, error=job.error, finished=datetime.now().isoformat(timespec='seconds'),
                       result=job.result, quality_valid=bool(job.result and job.result.get('quality_valid', False)))
         self._save_measurement_change(job.task)
@@ -705,8 +1457,9 @@ class Workpiece:
         assessment = None
         assets = _ReportAssets(self.folder)
         parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>生产测试记录</title>',
-                 FORCE_REPORT_META, CURVE_VIEWER_META,
+                 FORCE_REPORT_META, CURVE_VIEWER_META, REPORT_LAYOUT_META,
                  '<style>body{font:16px Microsoft YaHei,sans-serif;color:#24344b;background:#f1f5f9;margin:40px auto;max-width:1100px;padding:20px}section{background:white;padding:24px;margin:18px 0;border-radius:10px}table{border-collapse:collapse;width:100%}td,th{text-align:left;border-bottom:1px solid #ddd;padding:10px}img{max-width:100%}.muted{color:#65758b}h1{margin-bottom:4px}</style>',
+                 _COMPACT_REPORT_STYLE,
                  '<h1>'+('【模拟数据】' if info['simulated'] else '')+'工件 '+escape(info['serial'])+'</h1>',
                  '<p class="muted">'+escape(info['recipe']['motor_size'])+' · Motor '+str(info['recipe']['motor_id'])+
                  ' · 行程 0～'+str(info['recipe']['end_mm'])+' mm · '+escape(info.get('created',''))+'</p>',
@@ -718,21 +1471,23 @@ class Workpiece:
             if task=='hall' and record.get('result') and 'force' not in record['result']:
                 title='霍尔六参数（历史单项记录）'
             label = {'not_started':'未测','running':'测量中','completed':'测量完成','failed':'失败','stopped':'已停止'}.get(state,state)
-            if state == 'completed' and task == 'elec_alignment' and ((record.get('result') or {}).get('force_compensation') or {}).get('state') == 'pending':
+            if task == 'thrust_scan' and ((record.get('result') or {}).get('current_retest') or {}).get('pending'):
+                label += ' · 电流待补测'
+            elif state == 'completed' and task == 'elec_alignment' and ((record.get('result') or {}).get('force_compensation') or {}).get('state') == 'pending':
                 label = quality_caption(task, record)
             elif state == 'completed' and task == 'phase_hall':
                 label = '测量完成 · '+quality_caption(task, record)
             elif state == 'completed' and not record.get('quality_valid'):
                 label = '测量完成 · 采集数据需复核' if task == 'hall' else '数据需复核'
             parts.append('<section><h2>'+escape(title)+' · '+escape(label)+'</h2>')
-            if record:
+            if record and task != 'thrust_scan':
                 parts.append('<p>本项采集参数：'+escape(recipe_caption(self.recipe_for(task)))+'</p>')
             result = record.get('result') or {}
             if state == 'completed' and ((task == 'force' and not combined_hall) or (task == 'hall' and combined_hall)):
                 source = {'force': result} if task == 'force' else result
                 assessment = saved_force_assessment(self.folder/record['folder'], self.recipe_for(task), source)
                 parts.append(force_acceptance_html(assessment))
-            if result.get('summary'):
+            if _show_result_summary(task, result):
                 parts.append('<p>'+escape(result['summary']).replace('\n','<br>')+'</p>')
             if record.get('error'):
                 parts.append('<p>'+escape(record['error'])+'</p>')
@@ -741,6 +1496,8 @@ class Workpiece:
             relative = record.get('folder')
             if relative and _is_vector_result(result):
                 parts.append(_vector_section(assets, relative, result))
+            elif relative and task == 'thrust_scan' and result:
+                parts.append(_thrust_scan_section(assets, relative, result))
             elif relative:
                 parts.append(_overview_image(assets, relative+'/测量曲线.svg', task, result, info['simulated']))
                 link = assets.link(relative+'/结果.json', '结果 JSON')
@@ -753,6 +1510,9 @@ class Workpiece:
                 for key, value in result['firmware_coefficients'].items():
                     parts.append('<tr><td>'+escape(key)+'</td><td>'+format(value,'.12g')+'</td></tr>')
                 parts.append('</table>')
+            if task == 'thrust_scan' and relative:
+                from prod_measured_force_report import measured_force_html
+                parts.append(measured_force_html(assets, relative, result))
             parts.append('</section>')
         _save_report(output or self.report_path(), parts)
         return assessment
@@ -807,9 +1567,10 @@ class Workpiece:
 
         run_token = hall_report_run_token(hall_record) if dynamic_hall else ''
         parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>电机测试记录</title>',
-                 FORCE_REPORT_META, CURVE_VIEWER_META,
+                 FORCE_REPORT_META, CURVE_VIEWER_META, REPORT_LAYOUT_META,
                  '<meta name="hall-time-compensation-run" content="'+escape(run_token, quote=True)+'">',
                  '<style>body{font:16px Microsoft YaHei,sans-serif;color:#24344b;background:#f1f5f9;margin:40px auto;max-width:1100px;padding:20px}section{background:white;padding:24px;margin:18px 0;border-radius:10px}table{border-collapse:collapse;width:100%}td,th{text-align:left;border-bottom:1px solid #ddd;padding:8px}img{max-width:100%}.muted{color:#65758b}h1{margin-bottom:4px}a{color:#126bb0;margin-right:14px}</style>',
+                 _COMPACT_REPORT_STYLE,
                  '<h1>'+('【模拟数据】' if info.get('simulated') else '')+'电机编号 '+escape(str(info.get('serial')))+'</h1>',
                  '<p class="muted">当前工件设置：'+escape(info['recipe']['motor_size'])+' · Motor '+str(info['recipe']['motor_id'])+
                  ' · 行程 0～'+str(info['recipe']['end_mm'])+' mm · 最近更新 '+escape(summary['updated'])+'</p>',
@@ -817,9 +1578,11 @@ class Workpiece:
                  '实验 1 的力学判定使用采集时的电机规格和对应行程区间。</p>',
                   _REPORT_SHARING_NOTE,
                   '<p>'+link(SUMMARY_DIR+'/汇总.json','汇总 JSON')+link(f'{hall_name}/结果.json','齿槽力、摩擦力与霍尔位置标定结果')+
-                  link('电角度标定/结果.json','电角度与推力系数结果')+
-                  (link('推力系数/结果.json','历史独立推力实验') if 'thrust' in info['measurements'] else '')+
-                  link('电流影响霍尔/结果.json','电流—霍尔原始结果')+'</p>']
+                  link('电流影响霍尔/结果.json','电流—霍尔原始结果')+
+                  link('电角度标定/结果.json','电角度标定结果')+
+                  link('推力系数测量/结果.json','推力系数测量结果')+
+                  (link('推力系数/结果.json','历史独立推力实验') if 'thrust' in info['measurements'] else '')+'</p>',
+                  flash_report_section(self.folder, info, live_path=self.report_path() if output is None else None)]
 
         labels = {'not_started':'未测','running':'测量中','completed':'测量完成','failed':'失败','stopped':'已停止'}
         for task, title in _report_tasks(info['measurements']):
@@ -828,7 +1591,9 @@ class Workpiece:
             record = info['measurements'].get(task, {})
             state = record.get('state', 'not_started')
             label = labels.get(state, state)
-            if state == 'completed' and task == 'elec_alignment' and ((record.get('result') or {}).get('force_compensation') or {}).get('state') == 'pending':
+            if task == 'thrust_scan' and ((record.get('result') or {}).get('current_retest') or {}).get('pending'):
+                label += ' · 电流待补测'
+            elif state == 'completed' and task == 'elec_alignment' and ((record.get('result') or {}).get('force_compensation') or {}).get('state') == 'pending':
                 label = quality_caption(task, record)
             elif state == 'completed' and task == 'phase_hall':
                 label = '测量完成 · '+quality_caption(task, record)
@@ -839,13 +1604,22 @@ class Workpiece:
             if completed_dynamic and not result.get('recipe'):
                 result = dict(result, recipe=self.recipe_for(task))
             parts.append('<section><h2>'+escape(title)+' · '+escape(label)+'</h2>')
-            if record:
+            if record and task != 'thrust_scan':
                 parts.append('<p>本项采集参数：'+escape(recipe_caption(self.recipe_for(task)))+'</p>')
             if task == 'hall' and force_assessment is not None:
                 parts.append(force_acceptance_html(force_assessment))
+                cover = result.get('sampling_coverage') or {}
+                legs = cover.get('force_valid_per_leg') or {}
+                if all(k in cover for k in ('planned_per_leg', 'valid_pairs', 'pair_denominator', 'hall_recorded', 'hall_planned')):
+                    counts = (('去程有效力', legs.get('outbound', '—'), cover['planned_per_leg']),
+                              ('回程有效力', legs.get('return', '—'), cover['planned_per_leg']),
+                              ('共同范围配对', cover['valid_pairs'], cover['pair_denominator']),
+                              ('霍尔触发点', cover['hall_recorded'], cover['hall_planned']))
+                    detail = '，'.join(f'{label} {escape(str(value))}/{escape(str(total))}' for label, value, total in counts)
+                    parts.append('<p>采集覆盖率（每项须达到 90%）　'+detail+'。</p>')
             if completed_dynamic:
                 parts.append(_report_force_alignment(self.folder, hall_recipe, info['simulated'], info, runs=comparison_runs))
-            if result.get('summary'):
+            if _show_result_summary(task, result):
                 text = escape(result['summary']).replace('\n','<br>')
                 parts.append(('<p data-force-original>原始测量汇总：<br>' if completed_dynamic else '<p>')+text+'</p>')
             if record.get('error'):
@@ -933,16 +1707,40 @@ class Workpiece:
                         parts.append(_hall_position_image(result, position_runs=position_runs))
                 parts.append(hall_adc_parameter_html(result, raw_force_details=completed_dynamic))
                 if result.get('host_adc_path'):
-                    parts.append('<p>本件用去程建立双通道 Sin/Cos 位置表，回程独立验证。该表供上位机使用。</p>')
+                    description = '本件用去程建立双通道 Sin/Cos 位置表，回程独立验证。该表供上位机使用。'
+                    adc_table = result['host_adc_path']
+                    if adc_table.get('version') == 2:
+                        ref = adc_table['outbound_zero']
+                        description += (f"去程起点的 {ref['frames']} 帧停稳数据确定工件零点，"
+                                        f"去回程共用 {ref['offset_mm']:+.4f} mm 的位置修正量。"
+                                        "后续自动实验要求控制板组 0x0A 的一维位置表。")
+                    parts.append('<p>'+description+'</p>')
+                limited_table = result.get('alignment_position_lut') or result.get('position_lut') or {}
+                if bounds := limited_table.get('alignment_range'):
+                    start, end = bounds['stroke_mm']
+                    parts.append(f'<p>板端组 10 使用回折前的 {limited_table["count"]} 点一维表。'
+                                 f'实验三有效行程 {start:g} 至 {end:g} mm。'+
+                                 link(f'{hall_name}/位置补偿表.csv', '下载局部位置表')+
+                                 link(f'{hall_name}/位置补偿表_0x0A下发预览.json', '组 10 下发预览')+'</p>')
                 if result.get('position_lut'):
                     table = result['position_lut']
-                    parts.append(f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {len(table['offset_um'])} 个位置节点。去程按磁栅减原始霍尔位置制表，回程独立验证。</p>")
+                    if is_direct_table(table):
+                        parts.append(
+                            f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {table['count']} 个节点："
+                            f"测试结果曲线与 RMSE 采用 0.001 mm（1 µm）实测精细差值展示；下发板端 Flash 组 10（<code>0x0A</code>）"
+                            f"按 0.1 mm/码 int8 编码（载荷 {table['count']} B，CRC32=<code>0x{int(table['crc32']):08X}</code>），回程独立验证。</p>"
+                        )
+                    else:
+                        parts.append(f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {len(table['offset_um'])} 个位置节点。去程按磁栅减原始霍尔位置制表，回程独立验证。</p>")
                 if result.get('firmware_coefficients'):
                     parts.append(hall_parameter_reference_html(result))
                     parts.append('<table><tr><th>参数</th><th>数值</th></tr>')
                     for key, value in result['firmware_coefficients'].items():
                         parts.append('<tr><td>'+escape(key)+'</td><td>'+format(value,'.12g')+'</td></tr>')
                     parts.append('</table>')
+            elif task == 'thrust_scan':
+                if result:
+                    parts.append(_thrust_scan_section(assets, record['folder'], result))
             elif task == 'thrust':
                 thrust_summary_file = ('推力系数/八位置推力系数.csv'
                                        if (self.folder/'推力系数/八位置推力系数.csv').is_file()
@@ -986,6 +1784,7 @@ class Workpiece:
                 phase_models = current_hall_plot_models(self.folder/'电流影响霍尔')
                 parts.append(image('电流影响霍尔/current_vs_hall_all.png', phase_models.get('all')))
                 parts.append(image('电流影响霍尔/position_001/current_vs_hall.png', phase_models.get('first')))
+                parts.append(_current_comp_nine_point_html(result))
                 # CCR scan parameters remain in exported files; omit the long inline table.
                 if not is_ccr_scan_result(result):
                     parts.append(nine_point_html(result))
@@ -1024,6 +1823,9 @@ class Workpiece:
                         parts.append('<p>'+link(paired_base+'.csv','配对均值数据')+
                                      link(paired_base+'.json','往返拟合参数及排除原因')+
                                      link(paired_base+'.svg','矢量图 SVG')+'</p>')
+            if task == 'thrust_scan' and record.get('folder'):
+                from prod_measured_force_report import measured_force_html
+                parts.append(measured_force_html(assets, record.get('folder'), result))
             parts.append('</section>')
         _save_report(output or self.report_path(), parts)
         return force_assessment
@@ -1038,16 +1840,16 @@ def hall_parameter_reference_html(result):
     return '<p><b>历史板端零位六参数</b>；需保持采集时的原始零位。</p>'
 
 
+def _finite_value(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return math.nan
+    return value if math.isfinite(value) else math.nan
+
+
 def _finite_values(values):
-    result = []
-    for value in values or ():
-        try:
-            value = float(value)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value):
-            result.append(value)
-    return result
+    return list(filter(math.isfinite, map(_finite_value, values or ())))
 
 
 def hall_adc_parameter_summary(result):
@@ -1074,6 +1876,20 @@ def hall_adc_parameter_summary(result):
 def important_parameters(task, result, recipe=None):
     """Small, JSON-safe set displayed in 重要数据汇总."""
     result = result or {}
+    if task == 'thrust_scan':
+        values = {key: result[key] for key in ('measurement_schema', 'peak_window_mm', 'angle_peaks',
+                                                'skipped_angles', 'selected_peak') if key in result}
+        if (result.get('scan_config') or {}).get('angles_deg'):
+            values['angles_deg'] = result['scan_config']['angles_deg']
+        return values
+    if task == 'elec_alignment' and result.get('calibration_schema') == KB_B_SWEEP_SCHEMA:
+        return {key: result.get(key) for key in (
+            'calibration_schema', 'sweep_mode', 'coarse_best_b_deg', 'medium_best_b_deg',
+            'actual_speed_mm_s', 'best_b_deg', 'best_k_board', 'best_b_board',
+            'best_net_force_N', 'best_forward_mean_N', 'best_reverse_mean_N',
+            'best_kt_N_per_A', 'k_board_rad_per_mm', 'position_datum',
+            'position_lut_crc', 'thermal_pauses', 'kb_flash_receipt',
+        ) if key in result}
     if task == 'elec_alignment' and _is_vector_result(result):
         parameters = {key: result.get(key) for key in ('calibration_schema', 'fit', 'thrust_points', 'thrust_fit')}
         parameters['thrust_formula_version'] = result.get('thrust_formula_version', 1)
@@ -1082,8 +1898,10 @@ def important_parameters(task, result, recipe=None):
         return parameters
     if task == 'hall':
         values = dict(hall_adc=hall_adc_parameter_summary(result))
-        if result.get('position_lut'): values['position_lut'] = result['position_lut']
+        if result.get('sampling_coverage'):
+            values['sampling_coverage'] = result['sampling_coverage']
         if result.get('host_adc_path'): values['host_adc_path'] = result['host_adc_path']
+        if result.get('position_lut'): values['position_lut'] = result['position_lut']
         if result.get('firmware_coefficients') is not None:
             values['firmware_coefficients'] = result['firmware_coefficients']
         if result.get('speed_sweep'):
@@ -1202,15 +2020,21 @@ def nine_point_html(result):
 
 
 def recover_folded_hall(folder, result, recipe, simulated):
-    """Reprocess an older completed scalar-fold failure from this workpiece's immutable samples."""
-    if (result.get('hall_fitted') is not False or result.get('speed_sweep')
-            or not any('回折' in note for note in result.get('notes', []))
+    """Recover a single-speed folded capture from its own unmodified measurements."""
+    from prod_calibration import medium_hall_result
+    from prod_hall_adc_path import PATH_ERROR, TABLE_FILE
+    trimmed = bool((result.get('rail_end_truncation') or {}).get('applied'))
+    error = result.get('hall_fit_error') or ''
+    medium = medium_hall_result(result, recipe)
+    failed_fold = result.get('hall_fitted') is False and (
+        any('回折' in note for note in result.get('notes', []))
+        or (medium and (error == PATH_ERROR or error.startswith(('双通道位置回程验证超限。', '两路霍尔 ADC 在相隔至少')))))
+    if (not (trimmed or failed_fold) or result.get('host_adc_path') or result.get('speed_sweep')
             or result.get('recipe') != recipe or result.get('simulated') is not simulated):
         return result
     from prod_workflow import combined_result, _with_hall_force
     from prod_dynamic_sampling import read_analysis_force_rows
     from prod_sequence import result_ready
-    from prod_hall_adc_path import TABLE_FILE
     from tempfile import TemporaryDirectory
     raw = Path(folder)/'原始数据'
     try:
@@ -1225,11 +2049,14 @@ def recover_folded_hall(folder, result, recipe, simulated):
         fresh = combined_result(raw, recipe['settings'], rows, cfg['planned_points']//2, cfg['arrival_mm'])
     except (OSError, ValueError, KeyError, TypeError, csv.Error):
         return result
-    if not fresh.get('host_adc_path') or not fresh['sampling_coverage']['sufficient']:
+    if (not (fresh.get('host_adc_path') or (fresh.get('position_lut') or {}).get('alignment_range'))
+            or not fresh['sampling_coverage']['sufficient']):
         return result
     previous_force = result.get('force') or {}
     source_hash = (fresh['force'].get('alignment') or {}).get('input_sha256')
-    if source_hash and (previous_force.get('alignment') or {}).get('input_sha256') == source_hash:
+    previous_alignment = previous_force.get('alignment') or {}
+    if (source_hash and previous_alignment.get('input_sha256') == source_hash
+            and previous_alignment.get('revision') == fresh['force']['alignment'].get('revision')):
         # Preserve the original numeric rows and operator alignment when the capture matches.
         fresh = _with_hall_force(fresh, fresh['force'], previous_force, cfg['planned_points']//2, rows)
     fresh.update(force_zero=setup.get('force_zero'), recipe=recipe, simulated=simulated, task='hall')
@@ -1240,10 +2067,48 @@ def recover_folded_hall(folder, result, recipe, simulated):
         ready, _ = result_ready('hall', fresh, stage)
         if not ready:
             return result
-        for name in (TABLE_FILE, '位置误差.csv', '霍尔两路原始ADC.csv', '霍尔ADC重要参数.json',
-                     '霍尔ADC重要参数.csv', '测量曲线.svg', '测量曲线.png', '结果.json'):
+        tables = (TABLE_FILE,) if fresh.get('host_adc_path') else ()
+        if fresh.get('alignment_position_lut') or (fresh.get('position_lut') or {}).get('alignment_range'):
+            tables += ('位置补偿表.csv', '位置补偿表_0x0A下发预览.json')
+        outputs = (*tables, '位置误差.csv', '霍尔两路原始ADC.csv', '霍尔ADC重要参数.json',
+                   '霍尔ADC重要参数.csv', '测量曲线.svg', '测量曲线.png', '结果.json')
+        if trimmed:
+            # Retain the original partial-stroke model and plots as a set before publishing the full-stroke model.
+            from shutil import copy2
+            legacy = folder/'历史_末端截断板表'
+            old_files = ('位置补偿表.csv', '位置补偿表_0x0A下发预览.json', '位置补偿表_差分下发预览.json')
+            if not legacy.exists():
+                snapshot = stage/legacy.name
+                snapshot.mkdir()
+                for name in (*old_files, *outputs):
+                    if (folder/name).is_file():
+                        copy2(folder/name, snapshot/name)
+                snapshot.rename(legacy)
+            for name in old_files:
+                if (folder/name).is_file():
+                    (folder/name).replace(legacy/name)
+        for name in outputs:
             (stage/name).replace(folder/name)
     return fresh
+
+
+def write_direct_position_table(folder, table):
+    fine_list = table.get('fine_offset_um') or [c * 100 for c in table['codes']]
+    csv_rows(folder/'位置补偿表.csv', [
+        dict(节点=i, 霍尔原始位置mm=knot_raw_mm(table, i),
+             实测精细补偿mm=round(f_um * 0.001, 4), 实测精细补偿um=f_um,
+             精细对应磁栅位置mm=round(knot_raw_mm(table, i) + f_um * 0.001, 4),
+             偏移码_0p1mm每码=c, 下发补偿量mm=round(c * 0.1, 1),
+             对应磁栅位置mm=round(knot_raw_mm(table, i) + c * 0.1, 4),
+             去程实测帧数=n)
+        for i, (c, f_um, n) in enumerate(zip(table['codes'], fine_list, table['outbound_counts']))
+    ])
+    preview = dict(schema=table.get('schema'), enable=table['enable'], count=table['count'],
+                   wire_bytes=table['count'], unit_mm_per_code=0.1, codes=table['codes'],
+                   code_initializer=table.get('code_initializer'), crc32=table['crc32'], zero_rad=table['zero_rad'])
+    if table.get('alignment_range'):
+        preview.update(alignment_range=table['alignment_range'], datum=table['datum'])
+    save_json(folder/'位置补偿表_0x0A下发预览.json', preview)
 
 
 def export_measurement(folder, task, result, recipe, simulated):
@@ -1258,16 +2123,44 @@ def export_measurement(folder, task, result, recipe, simulated):
     save_json(folder/'结果.json', payload)
     if task == 'hall' and result.get('hall_missing_points'):
         csv_rows(folder/'霍尔缺失测点.csv', result['hall_missing_points'])
-    if task == 'hall' and result.get('position_lut'):
-        table = result['position_lut']
-        csv_rows(folder/'位置补偿表.csv', [dict(节点=i, 霍尔原始位置mm=(table['first_index']+i)/10,
-            补偿量um=q, 对应磁栅位置mm=(table['first_index']+i)/10+q/1000, 去程实测帧数=n)
-            for i,(q,n) in enumerate(zip(table['offset_um'], table['outbound_counts']))])
+    if task == 'hall' and (result.get('position_lut') or result.get('alignment_position_lut')):
+        table = result.get('position_lut') or result['alignment_position_lut']
+        if is_direct_table(table):
+            write_direct_position_table(folder, table)
+        elif is_delta_table(table):
+            steps_um = [table['base_um'], *table['delta_um']]
+            csv_rows(folder/'位置补偿表.csv', [
+                dict(节点=i, 霍尔原始位置mm=knot_raw_mm(table, i),
+                     相邻差分um=steps_um[i], 相邻差分mm=round(steps_um[i] * 0.001, 3),
+                     补偿量um=q, 对应磁栅位置mm=round(knot_raw_mm(table, i) + q / 1000.0, 4),
+                     去程实测帧数=n)
+                for i, (q, n) in enumerate(zip(table['offset_um'], table['outbound_counts']))
+            ])
+            save_json(folder/'位置补偿表_差分下发预览.json', dict(
+                schema=table.get('schema'),
+                enable=table['enable'],
+                count=table['count'],
+                wire_bytes=table['count'] + 1,
+                base_um=table['base_um'],
+                delta_um=table['delta_um'],
+                delta_mm=table.get('delta_mm'),
+                delta_mm_initializer=table.get('delta_mm_initializer'),
+                crc32=table['crc32'],
+                zero_rad=table['zero_rad'],
+            ))
+        else:
+            csv_rows(folder/'位置补偿表.csv', [dict(节点=i, 霍尔原始位置mm=(table['first_index']+i)/10,
+                补偿量um=q, 对应磁栅位置mm=(table['first_index']+i)/10+q/1000, 去程实测帧数=n)
+                for i,(q,n) in enumerate(zip(table['offset_um'], table['outbound_counts']))])
     if task == 'hall' and result.get('host_adc_path'):
         from prod_hall_adc_path import TABLE_FILE
         path = result['host_adc_path']
-        csv_rows(folder/TABLE_FILE, [dict(磁栅位置mm=x, Sin原始counts=adc[0], Cos原始counts=adc[1], 去程实测帧数=n)
-                for x, adc, n in zip(path['position_mm'], path['adc'], path['outbound_counts'])])
+        knots = [dict(磁栅位置mm=x, Sin原始counts=adc[0], Cos原始counts=adc[1], 去程实测帧数=n)
+                 for x, adc, n in zip(path['position_mm'], path['adc'], path['outbound_counts'])]
+        if path.get('version') == 2:
+            for knot in knots:
+                knot['上位机输出位置mm'] = knot['磁栅位置mm'] + path['outbound_zero']['offset_mm']
+        csv_rows(folder/TABLE_FILE, knots)
     if task == 'hall' and (result.get('position_lut') or result.get('host_adc_path')):
         s = result['series']
         csv_rows(folder/'位置误差.csv', [dict(方向=d, 霍尔帧序号=seq, 霍尔时标s=t, 原始霍尔mm=x,
@@ -1389,12 +2282,26 @@ def force_alignment_caption(force):
     return ''
 
 
-def write_force_alignment(folder, force, simulated=False, *, speed_mm_s=1., model_only=False):
+def _plot_pair_line(axis, segments, field, style, *, label, color, alpha=1.0):
+    xs, ys = [], []
+    for segment in segments:
+        if xs:
+            xs.append(math.nan)
+            ys.append(math.nan)
+        xs.extend(p['target_stroke_mm'] for p in segment)
+        # Some historical pairs contain only the derived cogging and friction forces.
+        ys.extend(_finite_value(p.get(field)) for p in segment)
+    if any(map(math.isfinite, ys)):
+        axis.plot(xs, ys, style, label=label, color=color, alpha=alpha, markersize=3)
+
+
+def write_force_alignment(folder, force, simulated=False, *, speed_mm_s=1., model_only=False, save_tables=True):
     """Export raw and aligned derived tables separately; never edit acquisition CSVs."""
     alignment = force.get('alignment') or {}
     if not model_only:
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
+    if not model_only and save_tables:
         save_json(folder/'力曲线水平对齐.json', alignment)
         write_csv(folder/'齿槽力_摩擦力_未对齐.csv', force.get('raw_pairs', []), PAIR_FIELDS)
         aligned_pairs = [] if alignment.get('status') == 'unreliable' else force.get('pairs', [])
@@ -1405,22 +2312,22 @@ def write_force_alignment(folder, force, simulated=False, *, speed_mm_s=1., mode
     plt.rcParams.update({'font.sans-serif':['Microsoft YaHei','SimHei','DejaVu Sans'], 'axes.unicode_minus':False})
     fig, axes = plt.subplots(2, 1, figsize=(10, 7), layout='constrained')
     color = speed_comparison.speed_palette(speed_mm_s).force
+    from prod_force_alignment import display_force_segments
     try:
         for axis, key, title in ((axes[0], 'raw_pairs', '水平对齐前（原始去回程位置配对）'),
                                  (axes[1], 'pairs', '水平对齐后（用于计算齿槽力与摩擦力）')):
-            rows = sorted((p for p in force.get(key, []) if p.get('status') == '已配对'),
-                          key=lambda p:p['target_stroke_mm'])
+            segments = display_force_segments(force if key == 'pairs' else dict(force, pairs=force.get(key, [])))
             if key == 'pairs' and alignment.get('status') == 'measured_position':
                 title = '按磁栅实测位置配对（用于计算齿槽力与摩擦力）'
             if key == 'pairs' and alignment.get('status') == 'unreliable':
-                rows = []
+                segments = []
                 title = '未得到可靠对齐结果，保留原始记录'
             for field, label, style in (('forward_force_N','去程力','.-'),
                                         ('return_force_N','回程力','.--')):
-                axis.plot([p['target_stroke_mm'] for p in rows], [p[field] for p in rows],
-                          style, label=label, color=color, markersize=3)
-            if not rows:
-                axis.text(.5, .5, '没有可用的共同位置配对', transform=axis.transAxes, ha='center')
+                _plot_pair_line(axis, segments, field, style, label=label, color=color)
+            if not axis.lines:
+                reason = '未记录去程或回程力值' if segments else '没有可用的共同位置配对'
+                axis.text(.5, .5, reason, transform=axis.transAxes, ha='center')
             axis.axhline(0., color='#d62728', linewidth=1.5, label='0 N 基准线')
             axis.set(title=title, xlabel='工件相对位置 / mm', ylabel='力 / N')
             axis.grid(True, alpha=.2)
@@ -1430,8 +2337,14 @@ def write_force_alignment(folder, force, simulated=False, *, speed_mm_s=1., mode
             from prod_report_plot_data import figure_model
             return figure_model(fig)
         fig.canvas.draw()
-        fig.savefig(folder/'去回程力_水平对齐对比.png', dpi=140)
-        fig.savefig(folder/'去回程力_水平对齐对比.svg')
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory(dir=folder) as stage:
+            png = Path(stage)/'去回程力_水平对齐对比.png'
+            svg = png.with_suffix('.svg')
+            fig.savefig(png, dpi=140)
+            fig.savefig(svg, metadata={'Description': speed_comparison.PLOT_VERSION})
+            png.replace(folder/png.name)
+            svg.replace(folder/svg.name)
     finally:
         plt.close(fig)
 
@@ -1617,6 +2530,61 @@ def _draw_hall_speed_errors(axes, runs, *, tag_speeds=False):
             view.set_ylim(min(low for low, _ in limits), max(high for _, high in limits))
 
 
+def _hall_segmented_curves(series, direction, fitted):
+    """Build NaN-broken (x, before_err, after_err) arrays for one leg so start/end or segments never connect."""
+    directions = series.get('direction', [])
+    xs_all = series.get('position_mm', [])
+    raw_all = series.get('raw_mm', [])
+    corr_all = series.get('corrected_mm', [])
+    joined_all = series.get('joined')
+    seq_all = series.get('hall_seq')
+    n = min(len(directions), len(xs_all), len(raw_all), len(corr_all), len(fitted))
+
+    leg_rows = []
+    for i in range(n):
+        if directions[i] != direction:
+            continue
+        x, raw, corr = float(xs_all[i]), float(raw_all[i]), float(corr_all[i])
+        if not (math.isfinite(x) and math.isfinite(raw) and math.isfinite(corr)):
+            continue
+        use = bool(fitted[i])
+        joined = bool(joined_all[i]) if joined_all and i < len(joined_all) else True
+        seq = int(seq_all[i]) if seq_all and i < len(seq_all) else None
+        leg_rows.append((x, raw - x, corr - x, use, joined, seq))
+
+    if not leg_rows:
+        return [], [], []
+
+    # Determine dominant travel direction for this leg to break on turnarounds / wrap-arounds.
+    dx_total = leg_rows[-1][0] - leg_rows[0][0]
+    travel_sign = 1.0 if dx_total > 0.2 else (-1.0 if dx_total < -0.2 else 0.0)
+    pos, before, after = [], [], []
+    prev_x = None
+    prev_seq = None
+    for idx, (x, err_b, err_a, use, joined, seq) in enumerate(leg_rows):
+        disconnected = False
+        if idx > 0 and prev_x is not None:
+            dx = x - prev_x
+            if not joined:
+                disconnected = True
+            elif seq is not None and prev_seq is not None and seq != prev_seq + 1:
+                disconnected = True
+            elif abs(dx) > 0.5:
+                disconnected = True
+            elif travel_sign != 0.0 and dx * travel_sign < -0.15:
+                disconnected = True
+        if disconnected:
+            pos.append(math.nan)
+            before.append(math.nan)
+            after.append(math.nan)
+        pos.append(x)
+        before.append(err_b)
+        after.append(err_a if use else math.nan)
+        prev_x = x
+        prev_seq = seq
+    return pos, before, after
+
+
 def _draw_hall_position_axes(axes, result, position_runs=None):
     if position_runs is not None:
         _draw_hall_speed_errors(axes, position_runs)
@@ -1624,15 +2592,22 @@ def _draw_hall_position_axes(axes, result, position_runs=None):
     s = result.get('series') or {}
     directions = s.get('direction', [])
     fitted = s.get('fit_mask', [True] * len(directions))
-    color = speed_comparison.speed_palette(speed_comparison.hall_result_speed(result)).force
     corrected_label = '修正后（局部拟合）' if result.get('hall_partial_fit') else '修正后'
-    for view, (direction, label) in zip(axes, [('outbound', '去程制表' if result.get('position_lut') else '去程拟合'), ('return', '回程独立验证')]):
-        rows = [(x, raw-x, corrected-x, use) for d, x, raw, corrected, use in zip(
-            directions, s.get('position_mm', []), s.get('raw_mm', []), s.get('corrected_mm', []), fitted)
-                if d == direction]
-        view.plot([r[0] for r in rows], [r[1] for r in rows], '--', color=color, label='修正前')
-        selected = [r for r in rows if r[3]]
-        view.plot([r[0] for r in selected], [r[2] for r in selected], '-', color=color, label=corrected_label)
+    panels = (
+        ('outbound', '去程制表' if (result.get('position_lut') or result.get('host_adc_path')) else '去程拟合', '#d97706', '#1d4ed8'),
+        ('return', '回程独立验证', '#d97706', '#0f766e'),
+    )
+    for view, (direction, label, before_color, after_color) in zip(axes, panels):
+        xs, before_err, after_err = _hall_segmented_curves(s, direction, fitted)
+        view.set_facecolor('#f8fafc')
+        for spine in view.spines.values():
+            spine.set_color('#cbd5e1')
+        view.axhline(0.0, color='#94a3b8', linestyle=':', linewidth=1.0, zorder=1, label='0 mm 基准')
+        if xs:
+            view.plot(xs, before_err, '--', color=before_color, linewidth=1.25, alpha=0.9, zorder=2, label='修正前')
+            if any(math.isfinite(v) for v in after_err):
+                view.plot(xs, after_err, '-', color=after_color, linewidth=1.6, zorder=3, label=corrected_label)
+            view.margins(x=0.015, y=0.14)
         view.set(title=label, xlabel='磁栅真值 / mm', ylabel='位置误差 / mm')
     if not s:
         axes[0].text(.5, .5, '霍尔未完成有效拟合，见原始数据及说明', ha='center', transform=axes[0].transAxes)
@@ -1652,7 +2627,7 @@ def _hall_position_image(result, position_runs=None):
         else:
             _draw_hall_speed_errors(axes, position_runs, tag_speeds=True)
         for view, key in zip(axes, ('outbound', 'return_validation')):
-            view.grid(alpha=.25)
+            view.grid(color='#dce5ee', alpha=.55, linewidth=0.75)
             if position_runs is not None:
                 continue
             metrics = (result.get('metrics') or {}).get(key) or {}
@@ -1661,7 +2636,7 @@ def _hall_position_image(result, position_runs=None):
             rmse = _finite_values((before, after))
             if len(rmse) == 2:
                 view.set_title(f"{view.get_title()} · RMSE {rmse[0]:.4f} → {rmse[1]:.4f} mm")
-            view.legend()
+            view.legend(loc='best', frameon=True, framealpha=0.92, edgecolor='#cbd5e1', fontsize=9)
         buffer = BytesIO()
         fig.savefig(buffer, format='svg' if position_runs is not None else 'png', dpi=112)
         from prod_report_plot_data import figure_model, plot_binding
@@ -1705,7 +2680,15 @@ def _alignment_plot_model(base, plotter):
 
 
 def _overview_model(assets, relative, task, result, simulated, **series):
-    if task in ('hall', 'thrust', 'force') and result and (assets.folder/relative).is_file():
+    if task == 'hall':
+        samples = ((result.get('series') or {}).get('position_mm') or
+                   (result.get('hall_adc') or {}).get('position_mm') or
+                   (result.get('force') or {}).get('pairs') or series.get('comparison_runs') or series.get('position_runs'))
+    elif task == 'force':
+        samples = result.get('pairs')
+    else:
+        samples = task == 'thrust' and result.get('positions')
+    if samples and (assets.folder/relative).is_file():
         try:
             return plot_result(None, task, result, simulated, model_only=True, **series)
         except (ImportError, TypeError, KeyError, ValueError, IndexError):
@@ -1746,23 +2729,21 @@ def plot_result(folder, task, result, simulated=False, *, comparison_runs=None, 
         if speed_panels:
             _draw_force_speed_axes(axes[2:4, 0], comparison_runs)
         elif combined:
-            pairs=[p for p in result['force']['pairs'] if p['status']=='已配对']
-            x=[p['target_stroke_mm'] for p in pairs]
+            from prod_force_alignment import display_force_segments
+            segments = display_force_segments(result['force'])
             alignment = result['force'].get('alignment') or {}
             if alignment:
-                raw = [p for p in result['force'].get('raw_pairs', []) if p['status']=='已配对']
-                axes[2,0].plot([p['target_stroke_mm'] for p in raw], [p['forward_force_N'] for p in raw],
-                               '-', color=palette.force, label='原始去程力', alpha=.35)
-                axes[2,0].plot([p['target_stroke_mm'] for p in raw], [p['return_force_N'] for p in raw],
-                               '--', color=palette.force, label='原始回程力', alpha=.35)
+                raw = display_force_segments(dict(result['force'], pairs=result['force'].get('raw_pairs', [])))
+                _plot_pair_line(axes[2,0], raw, 'forward_force_N', '.-', color=palette.force, label='原始去程力', alpha=.35)
+                _plot_pair_line(axes[2,0], raw, 'return_force_N', '.--', color=palette.force, label='原始回程力', alpha=.35)
                 axes[2,0].set_title(force_alignment_caption(result['force']), fontsize=9, wrap=True)
             suffix = {'applied': '（对齐后）', 'no_shift': '（对齐后）',
                       'measured_position': '（磁栅位置配对）'}.get(alignment.get('status'), '')
-            axes[2,0].plot(x,[p['forward_force_N'] for p in pairs], color=palette.force, label='去程力'+suffix)
-            axes[2,0].plot(x,[p['return_force_N'] for p in pairs], '--', color=palette.force, label='回程力'+suffix)
-            axes[3,0].plot(x,[p['cogging_force_N'] for p in pairs], color=palette.force, label='齿槽力')
-            axes[3,0].plot(x,[p['friction_force_N'] for p in pairs], '--', color=palette.force,
-                           label=('动摩擦力（有符号）' if result.get('acquisition_mode') == 'continuous_position_trigger' else '摩擦力（有符号）'))
+            _plot_pair_line(axes[2,0], segments, 'forward_force_N', '.-', color=palette.force, label='去程力'+suffix)
+            _plot_pair_line(axes[2,0], segments, 'return_force_N', '.--', color=palette.force, label='回程力'+suffix)
+            _plot_pair_line(axes[3,0], segments, 'cogging_force_N', '.-', color=palette.force, label='齿槽力')
+            _plot_pair_line(axes[3,0], segments, 'friction_force_N', '.--', color=palette.force,
+                            label=('动摩擦力（有符号）' if result.get('acquisition_mode') == 'continuous_position_trigger' else '摩擦力（有符号）'))
             for view in axes[2:4,0]:
                 view.set(xlabel='相对行程 / mm',ylabel='力 / N')
                 view.axhline(0., color='#d62728', linewidth=1.5, label='0 N 基准线')
@@ -1776,13 +2757,13 @@ def plot_result(folder, task, result, simulated=False, *, comparison_runs=None, 
                          else '两路霍尔原始 ADC（停稳窗口均值）')
             view.set(title=adc_title,xlabel='工件相对位置 / mm',ylabel='原始 ADC / counts')
     elif task == 'force':
+        from prod_force_alignment import display_force_segments
         color = speed_comparison.speed_palette(speed_comparison.hall_result_speed(result)).force
-        pairs=[p for p in result['pairs'] if p['status']=='已配对']
-        x=[p['target_stroke_mm'] for p in pairs]
-        ax.plot(x,[p['forward_force_N'] for p in pairs], color=color, label='去程')
-        ax.plot(x,[p['return_force_N'] for p in pairs], '--', color=color, label='回程')
-        axes[1,0].plot(x,[p['cogging_force_N'] for p in pairs], color=color, label='齿槽力')
-        axes[1,0].plot(x,[p['friction_force_N'] for p in pairs], '--', color=color, label='摩擦力（有符号）')
+        segments = display_force_segments(result)
+        _plot_pair_line(ax, segments, 'forward_force_N', '.-', color=color, label='去程')
+        _plot_pair_line(ax, segments, 'return_force_N', '.--', color=color, label='回程')
+        _plot_pair_line(axes[1,0], segments, 'cogging_force_N', '.-', color=color, label='齿槽力')
+        _plot_pair_line(axes[1,0], segments, 'friction_force_N', '.--', color=color, label='摩擦力（有符号）')
         for view in axes[:,0]:
             view.set(xlabel='相对行程 / mm',ylabel='力 / N')
             view.axhline(0., color='#d62728', linewidth=1.5, label='0 N 基准线')
@@ -1862,7 +2843,9 @@ def plot_result(folder, task, result, simulated=False, *, comparison_runs=None, 
     if task == 'hall':
         from prod_dynamic_route import KEY, start_endpoint
         route_note = (' · 端点起测' if start_endpoint(result)=='end' else ' · 零点起测') if KEY in result else ''
-        if result.get('sampling_coverage', {}).get('sufficient') is False:
+        if result.get('hall_fitted') is False:
+            issue = ' · 霍尔位置表未生成'
+        elif result.get('sampling_coverage', {}).get('sufficient') is False:
             issue = ' · 采样数据不足，请重测'
         elif result.get('host_adc_path'):
             issue = ' · 上位机双通道位置标定'

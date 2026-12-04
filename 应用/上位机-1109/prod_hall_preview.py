@@ -6,7 +6,8 @@ import numpy as np
 
 from prod_analysis import located_force, roundtrip_pairs
 from prod_calibration import prepare_points
-from prod_force_speed_comparison import speed_palette
+from prod_force_speed_comparison import chart_pair_points, speed_palette
+from prod_force_alignment import display_force_segments
 
 
 def preview_point(point, samples, profile, force=None, *, current_limit=30., require_raw_frames=False):
@@ -67,10 +68,11 @@ def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
     for direction, label, dash in [('outbound', '去程实测力', None), ('return', '回程实测力', (6, 3))]:
         force_series.append(dict(name=label, color=palette.contrast, dash=dash, points=[
             (float(row['position_mm']), float(row['force_N'])) for row in force_rows if row['direction'] == direction and located_force(row)]))
-    pairs = [pair for pair in roundtrip_pairs(force_rows, position_tolerance_mm=position_tolerance_mm, cycle=1)
-             if pair['status'] == '已配对']
+    pairs = roundtrip_pairs(force_rows, position_tolerance_mm=position_tolerance_mm, cycle=1)
+    segments = display_force_segments({'pairs': pairs})
+    paired_count = sum(len(segment) for segment in segments)
     for key, label, dash in [('cogging_force_N', '齿槽力', None), ('friction_force_N', '摩擦力', (6, 3))]:
-        force_series.append(dict(name=label, color=palette.force, dash=dash, points=[(p['target_stroke_mm'], p[key]) for p in pairs]))
+        force_series.append(dict(name=label, color=palette.force, dash=dash, points=chart_pair_points(segments, key)))
 
     series = []
     fit_rows = []
@@ -121,6 +123,6 @@ def live_preview(rows, *, position_tolerance_mm=.03, speed_mm_s=1.):
         rejected = sum(bool(row.get('preview_error')) for row in usable)
         if rejected:
             message += f'；{rejected} 点未通过逐帧预览核验'
-    force_note = f'已配对 {len(pairs)} 点' if pairs else '实测力已更新，等待另一方向配对齿槽力与摩擦力'
+    force_note = f'已配对 {paired_count} 点' if paired_count else '实测力已更新，等待另一方向配对齿槽力与摩擦力'
     return dict(hall_series=series, force_series=force_series,
-                message=message + '；' + force_note, paired_count=len(pairs))
+                message=message + '；' + force_note, paired_count=paired_count)

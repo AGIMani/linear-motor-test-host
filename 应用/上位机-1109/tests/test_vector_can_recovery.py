@@ -97,13 +97,79 @@ class CanRecoveryTests(unittest.TestCase):
         can = Mock(running=True, channel=target[0], motor_id=target[1])
         can.disable_and_verify.return_value = dict(channel=target[0], node_id=target[1], output_disabled_verified=True)
         bench = Mock(running=True)
-        # This fixture stops at the waiting state, before any capture. The
-        # angle button still needs a matching, completed Hall record in scope.
+        # Preserve a realistic saved workpiece while exercising the connection interlock.
         from prod_report import CATEGORY, Workpiece
         session = Workpiece(app.results_root, app.recipe(), simulate=False)
         session.data['measurements']['hall'] = dict(state='completed', folder=CATEGORY['hall'], result={})
+        session.data['measurements']['phase_hall'] = dict(state='completed', folder=CATEGORY['phase_hall'], result={})
         session.save()
         return fixture, app, target, can, bench
+
+    def test_clear_button_releases_only_verified_stop_and_allows_auto_zero(self):
+        fixture, app, target, can, bench = self.make_button_fixture()
+        bench.clear_alarm.return_value = dict(before=0, after=0)
+        pending = []
+        with (patch.object(app, 'simulate', False), patch.object(app, 'bench', bench),
+              patch.object(app, 'can', can),
+              patch.object(app, '_background', side_effect=lambda work, done: pending.append((work, done))),
+              patch.object(app, '_require_auto_zero_reference'), patch.object(app, '_prepare_auto_zero_firmware') as prepare):
+            app.unconfirmed_pwm_target = target
+            app.unconfirmed_stepper_stop = True
+            app.clear_alarm()
+            work, done = pending.pop()
+            can.disable_and_verify.side_effect = RuntimeError('原电机未确认关闭输出')
+            with self.assertRaisesRegex(RuntimeError, '原电机'):
+                work()
+            done(None, '原电机未确认关闭输出')
+            self.assertTrue(app.fault_latched)
+            app.auto_set_motor_zero()
+            prepare.assert_not_called()
+            can.disable_and_verify.side_effect = None
+            app.clear_alarm()
+            work, done = pending.pop()
+            message = work()
+            app._sequence_cancel('停止')
+            done(message, None)
+            self.assertTrue(app.fault_latched)
+            app.clear_alarm()
+            work, done = pending.pop()
+            done(work(), None)
+            self.assertFalse(app.fault_latched)
+            self.assertIn('报警码为 0', app.move_status.get())
+            app.auto_set_motor_zero()
+            prepare.assert_called_once_with(app.recipe())
+            can.connect.assert_not_called()
+            bench.connect.assert_not_called()
+            fixture.errors.assert_not_called()
+            app._latch_fault('工件记录保存失败')
+            can.disable_and_verify.reset_mock()
+            app.clear_alarm()
+            work, done = pending.pop()
+            done(work(), None)
+            self.assertIn('工件记录保存失败', app.move_status.get())
+            self.assertTrue(app.fault_latched)
+            can.disable_and_verify.assert_not_called()
+
+    def test_clear_alarm_resets_drive_only_for_an_active_alarm_and_rechecks_protection(self):
+        from bench_stepper import MotionBench
+
+        service = Mock(guard=None, protection_error='', _jog_mode=False)
+        clear = SimpleNamespace(alarm=0)
+        alarm = SimpleNamespace(alarm=4)
+        with patch('bench_stepper.wait_stopped', return_value=clear):
+            self.assertIs(MotionBench.clear_alarm(service), clear)
+            service.call.assert_not_called()
+        with patch('bench_stepper.wait_stopped', side_effect=[alarm, clear]):
+            self.assertIs(MotionBench.clear_alarm(service), clear)
+            service.call.assert_called_once()
+        with patch('bench_stepper.wait_stopped', side_effect=[alarm, alarm]), self.assertRaisesRegex(Exception, '0x0004'):
+            MotionBench.clear_alarm(service)
+        service.guard = object()
+        service.protection_error = '实测受力超过设定上限'
+        service._guard_check.side_effect = RuntimeError(service.protection_error)
+        with patch('bench_stepper.wait_stopped', return_value=clear), self.assertRaisesRegex(RuntimeError, '受力'):
+            MotionBench.clear_alarm(service)
+        self.assertTrue(service.protection_error)
 
     def test_all_measurement_buttons_recheck_on_current_links_and_keep_selected_scope(self):
         for action in ('continue', 'single', 'all'):

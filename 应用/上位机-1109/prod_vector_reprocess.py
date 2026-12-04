@@ -9,8 +9,10 @@ import os
 import shutil
 from tempfile import TemporaryDirectory
 
+from prod_angle_resume import capture_dir
+from prod_fixed_angle import KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, SCHEMA as FIXED, FIGURE, TRIALS, VECTOR_SCHEMAS, apply_fit, read_fit
 from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION
-from prod_vector_analysis import SCHEMA, analyze_vector_scan, save_vector_analysis
+from prod_vector_analysis import analyze_vector_scan, save_vector_analysis
 from prod_vector_compensation import DIRECTIONAL_RULER, analyze_compensated, read_vector_capture
 
 
@@ -58,8 +60,13 @@ def _uses_ruler_inputs(compensation):
 def _source_key(vector, hall, record, *, include_ruler=False):
     # Fingerprint the measured inputs, not the report or our own derived outputs.
     digest = sha256(('vector-force-baseline-and-d-axis-plot-v6-gap-skip-period35:' + ALGORITHM).encode())
-    sources = [vector/'测试配置.json'] + [vector/'自动往返原始数据'/f for f in
+    raw_vector = capture_dir(vector)
+    sources = [vector/'测试配置.json'] + [raw_vector/f for f in
                                     ('points.csv', 'config.json', 'result.json')]
+    if (raw_vector/TRIALS).is_file():
+        sources.append(raw_vector/TRIALS)
+        active_table = (record.get('result') or {}).get('position_lut') or {}
+        digest.update(repr(tuple(active_table.get(k) for k in ('datum','zero_rad','crc32'))).encode())
     if hall is not None:
         sources.extend(hall/f for f in ('测试配置.json','原始数据/config.json','原始数据/result.json',
                                          '原始数据/force_points.csv','三档往返.json','本档结果.json',
@@ -129,8 +136,10 @@ def refresh_vector_compensation(session, *, force=False):
     records = session.data['measurements']
     vector_record = records.get('elec_alignment') or {}
     previous = vector_record.get('result') or {}
-    if vector_record.get('state') != 'completed' or previous.get('calibration_schema') != SCHEMA:
+    if vector_record.get('state') != 'completed' or previous.get('calibration_schema') not in VECTOR_SCHEMAS:
         return None
+    if previous.get('calibration_schema') in (KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA):
+        return previous
     root = Path(session.folder).resolve()
     folder = (root/vector_record['folder']).resolve()
     if folder.parent != root:
@@ -143,14 +152,16 @@ def refresh_vector_compensation(session, *, force=False):
             raise ValueError('齿槽力、摩擦力记录目录与工件不一致')
     previous_meta = previous.get('force_compensation') or {}
     # An older measurement with no compatible capture can still be opened as historical data.
-    if not previous_meta and (hall is None or not (folder/'自动往返原始数据/points.csv').is_file()):
+    if not previous_meta and (hall is None or not (capture_dir(folder)/'points.csv').is_file()):
         return previous
     include_ruler = _uses_ruler_inputs(previous_meta)
     key = _source_key(folder, hall, hall_record, include_ruler=include_ruler)
     retry_pending = (hall is not None and previous_meta.get('state') == 'pending'
                      and previous_meta.get('alignment_revision') != ALIGNMENT_REVISION)
+    fixed = previous.get('calibration_schema') == FIXED
+    required = tuple(name.replace('电角度标定_磁栅', FIGURE) for name in EXPORTS) if fixed else EXPORTS
     if (not force and not retry_pending and previous_meta.get('source_sha256') == key and not (folder/MARKER).exists()
-            and all((folder/name).is_file() for name in EXPORTS)
+            and all((folder/name).is_file() for name in required)
             and (previous_meta.get('state') != 'applied' or (folder/CORRECTED_CSV).is_file())):
         return previous
 
@@ -189,6 +200,14 @@ def refresh_vector_compensation(session, *, force=False):
     recipe = vector_record.get('recipe') or session.data.get('recipe') or {}
     result['angle_plot_context'] = dict(serial=recipe.get('serial', ''), motor_size=recipe.get('motor_size', ''),
                                         captured_at=vector_record.get('finished') or vector_record.get('started') or '')
+    if fixed:
+        saved = result['scan_config']['fixed_angle']['position_lut']
+        active = (hall_record.get('result') or {}).get('position_lut') or {}
+        if hall and any(saved.get(k) != active.get(k) for k in ('datum','zero_rad','crc32')):
+            fit = dict(valid=False, method=FIXED, reason='本工件的霍尔零点或位置补偿表已更换，请重新做定点扫角')
+        else:
+            fit = read_fit(capture_dir(folder), result['scan_config'])
+        apply_fit(result, fit)
     result['force_preview'] = _preview(rows)
     if hall is not None and _uses_ruler_inputs(result['force_compensation']) != include_ruler:
         key = _source_key(folder, hall, hall_record, include_ruler=_uses_ruler_inputs(result['force_compensation']))

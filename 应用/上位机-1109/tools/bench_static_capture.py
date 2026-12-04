@@ -172,7 +172,7 @@ class StaticCapture:
             if target is not None:
                 m = data["stepper"]
                 deviation = abs(data["scale"].value-target)
-                if m.alarm or m.state != 2 or deviation > self.config["arrival_mm"]:
+                if m.alarm or m.state != 2 or not math.isfinite(deviation) or deviation > self.config["arrival_mm"] + 1e-9:
                     raise RuntimeError(f"停稳/采样窗口内运动或到位状态发生变化：步进状态 {m.state}，"
                                        f"速度 {m.speed_rps:.5f} rps；磁栅实测 {data['scale'].value:.6f} mm，"
                                        f"目标 {target:.6f} mm，容差 ±{self.config['arrival_mm']:.3f} mm")

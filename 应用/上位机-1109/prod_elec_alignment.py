@@ -462,6 +462,7 @@ class SimElecAlignmentJob:
         self.cancel.set()
 
     def run(self):
+        self.measurement_started = time.monotonic()
         from bench_elec_alignment import repeat_consistency_report, require_repeat_consistency
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -502,6 +503,7 @@ class SimElecAlignmentJob:
                                shutdown_confirmed=True, excitation_started=True,
                                repeat_consistency=repeat_consistency_report(self.rows, self.config),
                                summary=f"已采集 {len(self.rows)} 个角度反馈点（模拟）")
+            self.measurement_finished = time.monotonic()
             self.emit("alignment_finished", self)
 
     def _write_files(self):
@@ -568,6 +570,7 @@ class RealElecAlignmentJob:
             writer.writerows(self.emitted_rows)
 
     def run(self):
+        self.measurement_started = time.monotonic()
         power_session_started = False
         self.state = 'running'
         try:
@@ -658,4 +661,5 @@ class RealElecAlignmentJob:
                 self.can_link.detach_pwm_receiver(self.receiver)
             except Exception:
                 pass
+            self.measurement_finished = time.monotonic()
             self.emit("alignment_finished", self)

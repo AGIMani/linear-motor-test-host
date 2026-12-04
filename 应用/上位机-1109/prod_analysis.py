@@ -148,7 +148,7 @@ def _dynamic_roundtrip_pairs(data, chosen):
             pair[prefix+'_force_N'] = force
             pair['interpolation_sources'][prefix] = [
                 {name: source.get(name, '') for name in
-                 ('point_index', 'target_stroke_mm', 'position_mm', 'force_N', 'force_seq')}
+                 ('point_index', 'target_stroke_mm', 'position_mm', 'force_N', 'force_seq', 'capture_segment')}
                 for source in sources]
         if not errors:
             forward, backward = pair['forward_force_N'], pair['return_force_N']

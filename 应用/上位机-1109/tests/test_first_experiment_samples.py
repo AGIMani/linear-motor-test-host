@@ -66,6 +66,36 @@ class FirstExperimentTests(unittest.TestCase):
         self.assertFalse(coverage(rows, 10, {'counts': {'paired': 10}},
             {'hall_fitted': True, 'hall_recorded_points': 17, 'series': {'position_mm': [0]*100}})['sufficient'])
 
+    def test_saved_dense_frame_count_is_replaced_by_actual_triggers_at_handoff(self):
+        from prod_sequence import result_ready
+        from prod_workflow import review_saved_hall_coverage
+        import copy
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            raw = folder/'原始数据'
+            raw.mkdir()
+            (raw/'hall_step_points.csv').write_text('point_index\n' + '\n'.join(map(str, range(1, 18))), encoding='utf-8')
+            result = dict(acquisition_mode='continuous_position_trigger', quality_valid=True,
+                sampling_coverage=dict(sufficient=True, minimum_fraction=.9, planned_per_leg=10,
+                    force_valid_per_leg={'outbound':10, 'return':10}, valid_pairs=10, pair_denominator=10,
+                    hall_recorded=3869, hall_planned=20))
+            original = copy.deepcopy(result)
+            fixed = review_saved_hall_coverage(folder, result)
+            self.assertEqual(result, original)
+            self.assertEqual(fixed['sampling_coverage']['hall_recorded'], 17)
+            self.assertFalse(fixed['sampling_coverage']['sufficient'])
+            self.assertIn('数据不足', result_ready('hall', result, folder)[1])
+            with (raw/'hall_step_points.csv').open('a', encoding='utf-8') as handle:
+                handle.write('\n18\n18\n')
+            fixed = review_saved_hall_coverage(folder, result)
+            self.assertEqual(fixed['sampling_coverage']['hall_recorded'], 18)
+            self.assertTrue(fixed['sampling_coverage']['sufficient'])
+            self.assertIs(review_saved_hall_coverage(folder, fixed), fixed)
+            missing = dict(result, acquisition_mode='continuous_position_trigger', hall_planned_points=20)
+            missing.pop('sampling_coverage')
+            self.assertFalse(review_saved_hall_coverage(folder, missing)['sampling_coverage']['sufficient'])
+            self.assertFalse(result_ready('hall', missing, folder)[0])
+
     def test_missing_current_is_visible_only_in_the_passive_can_stream(self):
         bad = packet(math.nan)
         with self.assertRaises(ValueError):

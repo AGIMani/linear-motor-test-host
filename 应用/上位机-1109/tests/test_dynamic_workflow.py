@@ -61,12 +61,13 @@ class ContinuousWorkflowTests(unittest.TestCase):
         engine = RealMeasurements(config,bench,can)
         capture = MagicMock(state='completed',force_rows=[])
         with tempfile.TemporaryDirectory() as name:
-            job = TestJob(engine,'hall',recipe,Path(name),lambda *event:None)
+            job = TestJob(engine,'hall',recipe,Path(name),lambda *event:None,fixed_hall_speed=True)
             with patch.object(engine,'_move') as move, patch('bench_hall_position.SourceHallPosition'), \
                  patch('prod_motion_origin.motion_origin',return_value={'motor_pulse':0}), \
                  patch('bench_travel.stable_scale',return_value=SimpleNamespace(value=0.,reference_mm=100.,coordinate_sign=1)), \
                  patch('prod_dynamic_capture.DynamicCombinedCapture',return_value=capture) as factory, \
-                 patch('prod_dynamic_sampling.measure_capacity',return_value={'maximum_speed_mm_s':3.}), \
+                 patch('prod_dynamic_sampling.measure_capacity',side_effect=[
+                     {'maximum_speed_mm_s':4.18}, {'maximum_speed_mm_s':.9}, {'maximum_speed_mm_s':4.18}]), \
                  patch('prod_dynamic_sampling.save_report'), \
                  patch('bench_force_response.capture_force_response',side_effect=lambda *args,**kwargs:
                        nullcontext(dict(filter_active=25,rate_raw=640,status='active'))) as response_check, \
@@ -74,18 +75,26 @@ class ContinuousWorkflowTests(unittest.TestCase):
                 engine._hall(job)
                 bench.prepare_motion.assert_called_once_with(1.,allow_lower_start_stop=True)
                 move.reset_mock(); bench.prepare_motion.reset_mock()
-                job.recipe['settings']['dynamic_force_speed_mm_s'] = 10.
                 with self.assertRaisesRegex(ValueError, '采样'):
                     engine._hall(job)
                 move.assert_not_called()
                 bench.prepare_motion.assert_not_called()
-                self.assertEqual(response_check.call_count,2)
+                recipe['settings']['dynamic_force_speed_mm_s'] = 10.
+                manual = TestJob(engine,'hall',recipe,Path(name),lambda *event:None)
+                bench.prepare_motion.return_value = (mechanics,mechanics.speed(10.)[1])
+                engine._hall(manual)
+                move.assert_called_once()
+                bench.prepare_motion.assert_called_once_with(10.,allow_lower_start_stop=True)
+                self.assertEqual(capture.execute.call_count,2)
+                self.assertEqual(response_check.call_count,3)
                 self.assertIs(response_check.call_args.args[0],bench.service)
             saved = factory.call_args.args[2]
             self.assertEqual(saved['start_stop_adjustment'],adjustment)
             self.assertIsNot(saved['start_stop_adjustment'],adjustment)
-            self.assertEqual(saved['actual_speed_mm_s'],1.02)
-            self.assertAlmostEqual(saved['nominal_trigger_period_s'],.3/1.02)
+            self.assertEqual(saved['speed_mm_s'],10.)
+            self.assertAlmostEqual(saved['actual_speed_mm_s'],10.02)
+            self.assertAlmostEqual(saved['nominal_trigger_period_s'],.3/10.02)
+            self.assertEqual(saved['sampling_capacity'],{'maximum_speed_mm_s':4.18})
             self.assertEqual(saved['force_response'],dict(version=1,filter=25,rate_raw=640,
                 timestamp_policy='continuous_wire_midpoint_v1'))
 

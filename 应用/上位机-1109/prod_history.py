@@ -10,6 +10,7 @@ import csv
 from pathlib import Path
 from types import SimpleNamespace
 
+from prod_fixed_angle import VECTOR_SCHEMAS
 from prod_continue import _alignment_ended, _completed, _core, _json, _path
 from prod_report import SUMMARY_DIR, Workpiece, category_names
 from prod_sequence import ORDER
@@ -71,7 +72,7 @@ def _entry(root, folder, task, record, recipe, origin, simulated, source):
     error = str(record.get('error') or '')
     completed, round_folder = False, None
     try:
-        if (task == 'elec_alignment' and result.get('calibration_schema') != 'force_peak_vector_v1'
+        if (task == 'elec_alignment' and result.get('calibration_schema') not in VECTOR_SCHEMAS
                 and (record.get('latest_round') or result.get('round_id'))):
             latest = record.get('latest_round') or result.get('round_id')
             validation_record['latest_round'] = latest

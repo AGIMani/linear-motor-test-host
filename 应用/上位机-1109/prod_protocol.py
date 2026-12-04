@@ -75,6 +75,13 @@ class MotorCtrlClient:
         payload = payload.ljust(8, b'\0')
         self._send(0x207, payload, powered=enable)
 
+    def send_guarded_iq(self, iq_ref):
+        if not math.isfinite(iq_ref) or abs(iq_ref) > 3000:
+            raise ValueError('Iq 指令超出 ±3000 counts')
+        payload = (bytes((self.motor_id, 1)) + struct.pack('<f', float(iq_ref))
+                   + bytes((1, 0, 0, 0, 0, 0)) + b'IQW1')
+        self._send(0x207, payload, powered=True)
+
     def send_sine_ref(self, enable, low_mm=0., high_mm=0., period_s=0.):
         if enable:
             raise ValueError('生产测量不使用正弦位置模式')

@@ -44,7 +44,10 @@ class OriginalThrustTests(unittest.TestCase):
                         flow.start_single('elec_alignment')
                     else:
                         flow.start()
-                        self.assertEqual(flow.finish('hall', 'completed', token=flow.begin_task('hall')), 'start_next')
+                        for stage in ('hall', 'phase_hall'):
+                            self.assertEqual(flow.current, stage)
+                            self.assertEqual(flow.finish(stage, 'completed', token=flow.begin_task(stage)), 'start_next')
+                        self.assertEqual(flow.current, 'elec_alignment')
                     token=flow.begin_task('elec_alignment')
                     h=NS(sequence=flow,fault_latched=False,sequence_due=0.,sequence_resume=False,
                          sequence_status=Variable(),_sequence_save_state=Mock(),_sequence_render=Mock(),

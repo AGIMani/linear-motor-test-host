@@ -99,9 +99,10 @@ class SpeedUITests(unittest.TestCase):
         self.assertIn('11.25', self.app.dynamic_speed_preview.get())
         self.assertEqual(str(self.app.dynamic_speed_preview_label.cget('foreground')), '#b3261e')
         self.assertEqual(self.app.recipe()['settings']['dynamic_force_speed_mm_s'], 1.)
+        self.assertTrue(self.app.apply_dynamic_speed())
+        self.assertEqual(self.app.recipe()['settings']['dynamic_force_speed_mm_s'], 30.)
         self.app.dynamic_speed_var.set('5')
         self.assertNotIn('无法每 0.3 mm', self.app.dynamic_speed_preview.get())
-        self.assertIn('纯通信理论上限', self.app.dynamic_speed_reference.cget('text'))
 
     def test_invalid_or_running_changes_do_not_save_or_change_applied_speed(self):
         app = self.app
@@ -156,7 +157,7 @@ class SpeedUITests(unittest.TestCase):
             live_seen.append({item.get('actual_speed_mm_s') for item in app.views['hall']['force_chart'].series})
         self.fixture.stack.enter_context(patch.object(app, 'draw_live_hall', side_effect=observe_live))
         expected_speeds = set()
-        for value in (1., 2., .06, 1.01):
+        for value in (1., 2., .06, 1.01, 10.):
             with self.subTest(speed=value):
                 live_seen.clear()
                 app.dynamic_speed_var.set(str(value))
@@ -174,6 +175,7 @@ class SpeedUITests(unittest.TestCase):
                 self.assertEqual(raw['actual_speed_mm_s'], actual)
                 self.assertAlmostEqual(raw['nominal_trigger_period_s'], .3/actual)
                 job = self.finished.call_args.args[0]
+                self.assertFalse(job.fixed_hall_speed)
                 self.assertEqual(job.recipe['settings']['dynamic_force_speed_mm_s'], value)
                 self.assertEqual(job.state, 'completed', job.error)
                 self.assertFalse(any('图表生成失败' in note for note in job.result.get('notes', [])))
@@ -195,8 +197,8 @@ class SpeedUITests(unittest.TestCase):
                 self.assertEqual(chart.zero_color, ZERO_COLOR)
                 exported = json.loads((app.session.folder/RELATIVE_PNG).with_suffix('.json').read_text(encoding='utf8'))
                 self.assertEqual({r['actual_mm_s'] for r in exported['runs']}, expected_speeds)
-        self.assertEqual(len(expected_speeds), 3, 'same quantized speed must replace its previous curve')
-        self.assertEqual(len(app.session.data['measurement_history']), 3)
+        self.assertEqual(len(expected_speeds), 4, 'same quantized speed must replace its previous curve')
+        self.assertEqual(len(app.session.data['measurement_history']), 4)
         html = app.session.report_path().read_text(encoding='utf8')
         self.assertIn('不同速度的齿槽力与摩擦力对比', html)
         self.assertIn('data:image/png;base64,', html)

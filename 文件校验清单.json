@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "package": "linear-motor-test-host-1.2",
-  "version": "1.2",
+  "package": "linear-motor-test-host-1.3",
+  "version": "1.3",
   "python": "3.13.15 x64",
   "files": {
     ".gitattributes": {
@@ -9,12 +9,12 @@
       "sha256": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da"
     },
     ".gitignore": {
-      "bytes": 112,
-      "sha256": "ef104442f4440835a5c83ad690148411f037891ed0c791870303c1afe8cf8791"
+      "bytes": 170,
+      "sha256": "5b98f961dd663bef6ba773269446cb70a2777dac79fdec9344670fe482a17c32"
     },
     "README.md": {
-      "bytes": 6057,
-      "sha256": "05c7d31c020b69cde941535401cbc45bc502158e063e90030057ca314563f0d0"
+      "bytes": 3767,
+      "sha256": "cfcd13c499421a89241e143b7d2ab836c5881956bda88c710ffdfa462b5d936b"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
@@ -14121,16 +14121,16 @@
       "sha256": "7000261f40ea8a5633433a2bca20d80df4474924b4f7694c50259d98f0053936"
     },
     "应用/上位机-1109/User/App/Inc/app_hall_current_comp_l.h": {
-      "bytes": 1942,
-      "sha256": "46018d95f1d48995e73c02b377b653745be07bc8de13bdde254c16130faa8264"
+      "bytes": 1954,
+      "sha256": "6329cfec4cecfaa52d93a5f12ff8a0f7274fb3491225fcb4937e6788c2545ebb"
     },
     "应用/上位机-1109/User/App/Inc/app_hall_current_comp_m.h": {
-      "bytes": 1609,
-      "sha256": "5c798a82b412e69e8e9ebbcea0beb26ea7c473485a4b65309ed0732de05dc861"
+      "bytes": 1615,
+      "sha256": "0e8b7c692106e5db03f97d90d028188913b36c8448e08e716ef6ffa49b280138"
     },
     "应用/上位机-1109/User/App/Inc/app_hall_current_comp_s.h": {
       "bytes": 1469,
-      "sha256": "00dc972f259b4f1addcf4ea602b89ea40f673e14444482241c924d79c9ee941d"
+      "sha256": "0487b6181bb23abc76537f88f22a57d4a662cf8491e02691dc84e1a5ad154382"
     },
     "应用/上位机-1109/User/App/Inc/app_hall_position_h24.h": {
       "bytes": 1271,
@@ -14145,8 +14145,8 @@
       "sha256": "ddc82350d140bbcac3b0b7d988415030d7a861ba91b22f30fd2467ef639301f6"
     },
     "应用/上位机-1109/User/App/Inc/hall_angle.h": {
-      "bytes": 4780,
-      "sha256": "045cbcdd8e6a569dd2f7f4fe518f5522245fe278a8915ab74c1aaf4bc33313a6"
+      "bytes": 4786,
+      "sha256": "1459c13cb7e1c2151caefa31417d93f1949384af227d7671b629c4e57e7b5360"
     },
     "应用/上位机-1109/prod_alignment_roundtrip.py": {
       "bytes": 8944,
@@ -14157,24 +14157,24 @@
       "sha256": "f459d81b1aa3b7ce43c4d9ab9659119122bddddbd578e31467f5a9601bbcf108"
     },
     "应用/上位机-1109/prod_analysis.py": {
-      "bytes": 21787,
-      "sha256": "e87d8b04e0c04d4857faadfd8f44fe450e02f3c555f8620af6bf247edac775a7"
+      "bytes": 21806,
+      "sha256": "adfa9ad3ce45e00b2091ddcc905f7a74fe309afdba1a17cd3232945d19e28096"
     },
     "应用/上位机-1109/prod_app.py": {
-      "bytes": 224102,
-      "sha256": "0fb139c97e18767970e93333cf7debd084a7db468645aee203c0ee6d778b84ff"
+      "bytes": 240085,
+      "sha256": "b1ef4388c96ff0590b086ecf745d049380a1c8482fdfce420e69aefc449513ae"
     },
     "应用/上位机-1109/prod_auto_zero.py": {
-      "bytes": 7128,
-      "sha256": "90c52c4bfa77e53995a9b37feeda1b4f9177aad456ce1132c5a301bb21c3df84"
+      "bytes": 7064,
+      "sha256": "66d52d47f6a074014b85874e94ddddf7987bc7cb260c03499c92122b50a912c0"
     },
     "应用/上位机-1109/prod_calibration.py": {
-      "bytes": 29564,
-      "sha256": "e8e964c39ff598960b29adfa8bfcf1ae0ea9989de85e3369a1603f01710c8f76"
+      "bytes": 31733,
+      "sha256": "88b597750a03555935530932403193cb1b3eb89994fc7e23b0c9ee9a5c2a2c95"
     },
     "应用/上位机-1109/prod_chart.py": {
-      "bytes": 10020,
-      "sha256": "df053fedbf2f33cedec674f06d8c1e8af1080a91fe3a3446e8634db04a4984fc"
+      "bytes": 10859,
+      "sha256": "fb306521cf8847614b8af4f9c2ca29d4b83281e597c3effd2c27b5a244560409"
     },
     "应用/上位机-1109/prod_checkpoint.py": {
       "bytes": 7969,
@@ -14189,12 +14189,12 @@
       "sha256": "41f86ea96cb69c66738b91a0e46ebdff29961f2d85dcc52b861e16179ab2a0c4"
     },
     "应用/上位机-1109/prod_continue.py": {
-      "bytes": 24106,
-      "sha256": "a6d8f6e6fcddfc87cdd93905e11daf26bc3003d43474e5e4296bd3ec83b01fe7"
+      "bytes": 25232,
+      "sha256": "0c6a3645848a2d8504688db461856dd932aaca2bd002d7ac348e18fb7929532f"
     },
     "应用/上位机-1109/prod_devices.py": {
-      "bytes": 56731,
-      "sha256": "7aedf9877da6babd85d11321b98f1957bc43a4b4a47373b11cd6e46c8a391285"
+      "bytes": 57958,
+      "sha256": "aafdb62927a4550bdb218751dd96a36095f25dba6c8931523d61c99e56e86a1a"
     },
     "应用/上位机-1109/prod_dynamic_capture.py": {
       "bytes": 32209,
@@ -14213,116 +14213,116 @@
       "sha256": "dd5c309d285833e0b9140f772c9d59d1649a7fc27e5a78debfc8aa06bc5b0fbd"
     },
     "应用/上位机-1109/prod_dynamic_sampling.py": {
-      "bytes": 8584,
-      "sha256": "d1077decbfb770bf12b79b79c51a96139a0002506ca7abfc32f92f9583127586"
+      "bytes": 8747,
+      "sha256": "d4ab527760722e616c1ad0daa8fd6c3df987e68495ec0c2e0ba10e51d5dbde65"
     },
     "应用/上位机-1109/prod_dynamic_speed.py": {
       "bytes": 4329,
       "sha256": "d08c38c0248da17936e859a5f7930226658b4dcd5d71d6115dc9809d2f1415db"
     },
     "应用/上位机-1109/prod_dynamic_speed_ui.py": {
-      "bytes": 13368,
-      "sha256": "0350a076a93475ddc888c5ea5d41352756520ada707c5d0a7018beb9471d2619"
+      "bytes": 11639,
+      "sha256": "c6bed5d97942abe243f33402591a85e90657c185c3ccdc41e3f18165af666c37"
     },
     "应用/上位机-1109/prod_elec_alignment.py": {
-      "bytes": 34025,
-      "sha256": "292c46a3870886ff261403feab9c7a9138a553febcb738c0af4b3a89cd21ab5a"
+      "bytes": 34243,
+      "sha256": "5d1517a32ec602122fdf01e68d36ab49e3b2a42455515c236b1d9241124ea015"
     },
     "应用/上位机-1109/prod_env.py": {
-      "bytes": 1497,
-      "sha256": "83eb255cb9a6b60441f82771a752de98f5828b6a0df6f89f65ad3dadff05455c"
+      "bytes": 1475,
+      "sha256": "1435d47d430a262fad473082b11a7bf496ca67a82aa74a5be99b00895bd4d816"
     },
     "应用/上位机-1109/prod_firmware.py": {
-      "bytes": 14921,
-      "sha256": "edddf8b5b3c955efbd72516572b0e0c8c135129f59c3dc0b3c58e8fe8707a764"
+      "bytes": 14951,
+      "sha256": "7edeb92c5fe58a471bf58df4e581fd455d7d05f95d285f19489b00ba4401da29"
     },
     "应用/上位机-1109/prod_force_acceptance.py": {
       "bytes": 12810,
       "sha256": "776d7ccdbeee367b3c32758e21c13acaa3566b9400c2c2f9023a0cf970d3ac81"
     },
     "应用/上位机-1109/prod_force_alignment.py": {
-      "bytes": 18387,
-      "sha256": "e08b28e9fca540b12d8a0ef0d7d8a896b36afc4d14a284e27e037fe6bb18a7ef"
+      "bytes": 20916,
+      "sha256": "fb3344498b3b3f8d5411f7441d4d1ce3a31269df93ddc1e9aeee87a9a4b750d7"
     },
     "应用/上位机-1109/prod_force_report_export.py": {
-      "bytes": 8589,
-      "sha256": "f5107160a905a537f0688e85807f1c76d140ac8251e9b4fddcfb9b16eadcc43c"
+      "bytes": 8629,
+      "sha256": "3dff6eeeab788bf75d457c07952bccf4ba27db9fdf1887c1f4f1cc7ba89f2108"
     },
     "应用/上位机-1109/prod_force_speed_comparison.py": {
-      "bytes": 28630,
-      "sha256": "49226e9bea00ccf4b4ce194e85a33c080c98f7f6c696a37aa0f7b912bfd5e666"
+      "bytes": 28753,
+      "sha256": "21b2058f52a2aa83bba283c84def4901006a3e2d5f492cf370d54f44475ccbc5"
     },
     "应用/上位机-1109/prod_force_sweep.py": {
-      "bytes": 11050,
-      "sha256": "415173e4a69f2835501e656869e77134553c53edc124d00e521e2d088b50abae"
+      "bytes": 11081,
+      "sha256": "398eb387feca347ce64066ee55e6f78da87a8581a2d7ea414ae0baf2776422c8"
     },
     "应用/上位机-1109/prod_hall_adc_path.py": {
-      "bytes": 6780,
-      "sha256": "03f6dd251513948e8b8c3ff57cc512dd6ae9b51451b545521a53447a56b4d018"
+      "bytes": 9968,
+      "sha256": "e584891a68e2010e9138f9240398c01aae2cc313bbce389aa83a6a48ba69d5d1"
     },
     "应用/上位机-1109/prod_hall_preview.py": {
-      "bytes": 7833,
-      "sha256": "e484474c8f10bec84b2a72a3ea3cf9a42a0ee00f1104f90776ee13df12c98f7a"
+      "bytes": 7957,
+      "sha256": "f76f4f1f679599c9e21353109068a106b1d0770c234c2d44f17fc3429e8dcf63"
     },
     "应用/上位机-1109/prod_hall_setup.py": {
-      "bytes": 25074,
-      "sha256": "9593cb184d29c6fc8207c259388ac7167f4d1cc919789a630944e75ad990c62e"
+      "bytes": 29679,
+      "sha256": "c8e4ddb413ff7e98a462df2be8c19a613ea00d2f7ca7fc2b54bb859159e29ff5"
     },
     "应用/上位机-1109/prod_hall_speed_errors.py": {
-      "bytes": 14096,
-      "sha256": "377a4f4f127ec5a5efb38e96c5fa76fa7bbc58ef6d051e9138c445bead46d744"
+      "bytes": 14116,
+      "sha256": "5a0f40da2fe56d1eb37bb501f161f1780a6743dbedbe33264e2faa837a934ffb"
     },
     "应用/上位机-1109/prod_history.py": {
-      "bytes": 10258,
-      "sha256": "bdb96b2ba6a301544f3bcb07d4f6cc0bb9faca25557f34d2a0653d206cc46165"
+      "bytes": 10298,
+      "sha256": "0c32618a56ec023a6356bb928e98937c1a6c4ad34b6eb6b96ee4dabbd2c544aa"
     },
     "应用/上位机-1109/prod_manual_force_alignment.py": {
-      "bytes": 18832,
-      "sha256": "bd1f65b695996f8c64711d6100e0d6980c8ea6ff3177b86f00f291b3c22928f0"
+      "bytes": 19384,
+      "sha256": "c9e7163c69d4240b7da2681d7fa274b6775ca39bd14bc645ea94555cf4777906"
     },
     "应用/上位机-1109/prod_motion_origin.py": {
-      "bytes": 4482,
-      "sha256": "55dbb696cca2ce5e51c8e97c0223f9480902878cf1a42f0f83d076df0ceaae88"
+      "bytes": 4747,
+      "sha256": "fd611d5521541593671c18449f5238bdd54ffd029ab6068fa8324dd4dbd4cf26"
     },
     "应用/上位机-1109/prod_phase_checkpoint.py": {
-      "bytes": 23267,
-      "sha256": "2b0ef226092a37c7e6510641d1745f7e111d603a45f9f33c67a36a19c41ccb18"
+      "bytes": 21450,
+      "sha256": "b611dfdb57eec05210d58493f74264c6feadf37940b21f5d80b140a651ca658a"
     },
     "应用/上位机-1109/prod_phase_hall.py": {
-      "bytes": 37244,
-      "sha256": "25fa7ab50424ab55e5f6851b445c77ed67e26f7c74a2a5c0fa7d3a449ab414e7"
+      "bytes": 37467,
+      "sha256": "f5fd731c1bde9362499594b4a703906f5b9b68b45fcf9f90bbf6f467af6df2f7"
     },
     "应用/上位机-1109/prod_phase_pwm_report.py": {
-      "bytes": 8708,
-      "sha256": "922e03346f844c235ae13bc97dd2a7a899f43282e7be3e88f51c78979be03d37"
+      "bytes": 8351,
+      "sha256": "a3bddaa0ca7392d7e5d3ef024455792676d8977a5933e0cd45fae4b49c926f93"
     },
     "应用/上位机-1109/prod_phase_pwm_view.py": {
       "bytes": 2846,
       "sha256": "cedd650bc1fc80bddbe7c210a3f7a487f54e11d05557187a7e2fcb0760674f7d"
     },
     "应用/上位机-1109/prod_position_lut.py": {
-      "bytes": 11117,
-      "sha256": "53721fa4570d68a84d7311ac8791c8c047e74a618b92e522ef944509f00e8ee0"
+      "bytes": 41533,
+      "sha256": "ccede2bed67167322ae09e34a29c0eee5ad8268cf59dc2c40c91de2b605e0884"
     },
     "应用/上位机-1109/prod_position_protocol.py": {
-      "bytes": 6440,
-      "sha256": "2508cc6c927358744e9ce06679102618e89afd2551e6fb308ee807aabc096aea"
+      "bytes": 31148,
+      "sha256": "cd8adca980a283dc506ac0b3947e192d85051dd7d65782fb6dfd80435a904f6e"
     },
     "应用/上位机-1109/prod_positioning.py": {
       "bytes": 14513,
       "sha256": "3953150fdf30ca918b609fcaf04137c900a0a4365d64cb09eee2c6ea7efbb2b5"
     },
     "应用/上位机-1109/prod_protocol.py": {
-      "bytes": 4773,
-      "sha256": "bd73da4a5c63bcdf8eab686ed2295fc7dd48da86f259fea0c6dc373f243788fb"
+      "bytes": 5122,
+      "sha256": "e8a8e5d9dbc637f99fde39f46bcd4be111524e212f2a9f70737ff47605427101"
     },
     "应用/上位机-1109/prod_recipes.py": {
-      "bytes": 8368,
-      "sha256": "355a480a4e5fce594ce99524bc4b5a94c1ea8a96cde992e4e3210639a1bb60f3"
+      "bytes": 8390,
+      "sha256": "2d7fd508ee7d418daf0362dec66fa1f055b6fdd0d01168cd56b9b205096faf58"
     },
     "应用/上位机-1109/prod_report.py": {
-      "bytes": 116457,
-      "sha256": "d8ca51651987ad530b4bf7d2790a05770fe9ae60bc9a39e698aeb404e5528d48"
+      "bytes": 180625,
+      "sha256": "7187580b1677fe42bab349ff746516d44f2d0b9621e3d879c2b982c32c908796"
     },
     "应用/上位机-1109/prod_report_force_alignment.html": {
       "bytes": 4916,
@@ -14333,12 +14333,12 @@
       "sha256": "b20802e9b08b62a272ce3ad25738150a3b0179c710f65f6f1078b30ec4c33731"
     },
     "应用/上位机-1109/prod_report_plot_data.py": {
-      "bytes": 6379,
-      "sha256": "b87bc333ec9c5a3bfc48360e2dcdbd5daf48acbfadc447034b8826844c20a310"
+      "bytes": 6827,
+      "sha256": "eb0bccfffade480b294a11f44fe40a7c4eabfb1a74c155cf0f8dfa3c213d00c1"
     },
     "应用/上位机-1109/prod_report_zoom.html": {
-      "bytes": 41626,
-      "sha256": "c9d22a51460b96c9634265cfbb88ced89dc0c8e7433680663e8ae913eb52e8b4"
+      "bytes": 42572,
+      "sha256": "f5f81a7cd1c16432305942b0420b7cbac6526e93c8f13e543c791c8b93b36ed6"
     },
     "应用/上位机-1109/prod_roundtrip_delay.py": {
       "bytes": 9756,
@@ -14353,12 +14353,12 @@
       "sha256": "231f95c9452e6db8f03bb770f8d5d2d01c071723fcf9e43b3b4acf5a16d17c1a"
     },
     "应用/上位机-1109/prod_sequence.py": {
-      "bytes": 17951,
-      "sha256": "f8ceeb9c11189277a7ae8b8dfded1ea3191814998687cf8c163af2611150708a"
+      "bytes": 28247,
+      "sha256": "0ec1e85d1ec9f7085afa7967e0dfd75cab4fca8fc2988783a9bc5a1a494a9206"
     },
     "应用/上位机-1109/prod_sequence_ui.py": {
-      "bytes": 108954,
-      "sha256": "a34559752c95cabc2c6f5cdaf9edb5b88cf7f4f6475e9556db5c465515229022"
+      "bytes": 133657,
+      "sha256": "78dc02f8857afdc3f40e3bc4fd2a4fcee671ab2da33d7939eef4313c191783d1"
     },
     "应用/上位机-1109/prod_thrust.py": {
       "bytes": 20322,
@@ -14373,36 +14373,36 @@
       "sha256": "2c9d7cbb80a90d3da195d778b2dcd1ec5e4c5fa09712150f35937ebe7e0ab1ae"
     },
     "应用/上位机-1109/prod_vector_analysis.py": {
-      "bytes": 23604,
-      "sha256": "5bdab4479dea57090de76895e2dad4194597d96e32d3e07e09ff4d77d56ab541"
+      "bytes": 23881,
+      "sha256": "9c0f0606a883f6516ca59a4c688bc687cdfedcf77c360adfe853005db64db85a"
     },
     "应用/上位机-1109/prod_vector_angle_plot.py": {
-      "bytes": 13469,
-      "sha256": "625723609abb18c1af5c4e5ade4ffd9a90c83884376788b3e34cd364d2fe714e"
+      "bytes": 13782,
+      "sha256": "ae82d0ec9df72821a4298d9784057116a4a47bffdd7ea31565eb907c52321931"
     },
     "应用/上位机-1109/prod_vector_compensation.py": {
-      "bytes": 12054,
-      "sha256": "39890fabf33a44778fcbc52febb5a8f866ed3ba4a6fc1be060f6ae0e2455cf5b"
+      "bytes": 18218,
+      "sha256": "06648cb0977be90698e6398cfda88b37ba5362592634f1c54676b7a92dc1debb"
     },
     "应用/上位机-1109/prod_vector_reprocess.py": {
-      "bytes": 10627,
-      "sha256": "fe0908e49d8079e0a55b04acd1b7825f3e0536319684712eb35415a8d8e5e560"
+      "bytes": 12054,
+      "sha256": "21292eb92d95fdbfa02794588abfa505f68256fe88cb968bda1469cb21789804"
     },
     "应用/上位机-1109/prod_vector_resume.py": {
-      "bytes": 12099,
-      "sha256": "ca2dbddce20b00a5efdfdd43e3dcaf8883ad640d01db41a5562dbca70d4e3128"
+      "bytes": 10551,
+      "sha256": "b89b587fd4c8fec70485068a2d092bcfdb75d2b69d4b3c382cd6ee1d067beb2a"
     },
     "应用/上位机-1109/prod_vector_scan.py": {
-      "bytes": 12864,
-      "sha256": "07059c41b9ec039cbe1c692764bd194825da1e72cbdd7a5d48b28411e5472e1d"
+      "bytes": 17286,
+      "sha256": "523b134235b8cc9db5f9c0ee04f9de8232607258a235e7159f54ed35659b13cc"
     },
     "应用/上位机-1109/prod_vector_view.py": {
-      "bytes": 8579,
-      "sha256": "49620189dc4096dd702757edbeda1ca2c241c01a78c851d053250cb4ab8c938b"
+      "bytes": 22988,
+      "sha256": "2208e8a63968fc7f895afcefe8d371afb9bdb42c593c5f45db7487423889af83"
     },
     "应用/上位机-1109/prod_workflow.py": {
-      "bytes": 56920,
-      "sha256": "027e39543670af94a0b04dc84931c8ee199a9cc262f6ac5262888c0bc87a3fbb"
+      "bytes": 71898,
+      "sha256": "1b06492dbcbe0bf8b53029d332908551fd1871cb0a405dd8b8c21ae74a97f339"
     },
     "应用/上位机-1109/requirements.txt": {
       "bytes": 42,
@@ -14449,12 +14449,12 @@
       "sha256": "b87914f40abafa06f338f9b2e063c7d7501e2eaa3cf53eb1abf03a07dc411f40"
     },
     "应用/上位机-1109/tests/test_dynamic_sampling_quality.py": {
-      "bytes": 13637,
-      "sha256": "c1a664a112d9360bc27f0e23a408d498b89c4bc5b4872a2a2ee4963b859cb7a2"
+      "bytes": 13892,
+      "sha256": "3a6d95180a1208f19d58f1ec097e0c4ea9f5b85c8f48c4a854df54bf8095d11e"
     },
     "应用/上位机-1109/tests/test_dynamic_speed.py": {
-      "bytes": 13890,
-      "sha256": "aca3f0614e0c75c192abc7bc3f2f0ddf1fef3c99297da30c8822f3a8f1b041b0"
+      "bytes": 14001,
+      "sha256": "004cf1e3f9c462900a9b06050eb785f97246cedcf7a0b5892773d7759c3c9ce7"
     },
     "应用/上位机-1109/tests/test_dynamic_speed_slow.py": {
       "bytes": 3832,
@@ -14465,24 +14465,24 @@
       "sha256": "d2de237f6534a0dcd6feca0295c402a18fabaf17c86ca5f83d6cf6f876d2030d"
     },
     "应用/上位机-1109/tests/test_dynamic_workflow.py": {
-      "bytes": 14745,
-      "sha256": "5803a89b1653de2ce6040ec489a51f9390cb2fa9bd0534534d5cbff51b50b64a"
+      "bytes": 15409,
+      "sha256": "2a2e205e6ef45fed58d3bc54e9a3dee801d11ddb710aa35c71b5b72151574a3e"
     },
     "应用/上位机-1109/tests/test_firmware_directory_update.py": {
       "bytes": 15126,
       "sha256": "6d345cd4c2d14b774f7a3fa5418f275ab7a541a6bf873e3146b3eded03737446"
     },
     "应用/上位机-1109/tests/test_first_experiment_samples.py": {
-      "bytes": 9721,
-      "sha256": "cadd22e0e251e140b0ebf2d995b310d4c91d758f9e04413a23a62f1b972f698a"
+      "bytes": 11697,
+      "sha256": "296a88a36fc2acfcb152ba335f72d66f4b969339d0f55eb289b7ebeaaee7f885"
     },
     "应用/上位机-1109/tests/test_force_acceptance.py": {
       "bytes": 8114,
       "sha256": "95fc7c2f2fd5f2c4798f03fb0cb1d99ab75858abe3f9c948bf19e2bd61bcdb01"
     },
     "应用/上位机-1109/tests/test_force_alignment.py": {
-      "bytes": 9724,
-      "sha256": "e445086ac35ccd1bad8dc6316bfa3434d6e7f16ce8de20c4f1b19d4e85be2eab"
+      "bytes": 11371,
+      "sha256": "44ab83a0e0637c96653c08a922222619c299eab6cf42e05987d7475902e779cd"
     },
     "应用/上位机-1109/tests/test_force_alignment_report.py": {
       "bytes": 5657,
@@ -14497,16 +14497,16 @@
       "sha256": "b8af8fe5a01c321dbbf0f5c6908a98aed599546ec2a80a48a3fd55a46cce5cf9"
     },
     "应用/上位机-1109/tests/test_force_resume_ui.py": {
-      "bytes": 6868,
-      "sha256": "482b180eae84a9e38eddb03621dcdb363141e1a7edf0dc402420adaa2a5e4bb2"
+      "bytes": 7213,
+      "sha256": "a30de05322ac6fce7988279a836adfe6a7a0d71259bc03cdf541c913c9a3b0ef"
     },
     "应用/上位机-1109/tests/test_force_roundtrip_speed_report.py": {
       "bytes": 14576,
       "sha256": "a5c2438101d22a3e31d8dcca4a32e85d76d76985a6dc1a49843ecd7fa15059ff"
     },
     "应用/上位机-1109/tests/test_force_speed_comparison.py": {
-      "bytes": 9892,
-      "sha256": "01cb187045562e7894a6ca2c90586ab5524857a309d5cce60f1d5619ff580c82"
+      "bytes": 9120,
+      "sha256": "a5571fa95956c5fe23e242f01f1acda2b8bb20129f714f0565af7385b4054d08"
     },
     "应用/上位机-1109/tests/test_force_sweep.py": {
       "bytes": 6560,
@@ -14517,8 +14517,8 @@
       "sha256": "65fc1ed55bb6b8e297ce4488eb014d6cb91d6f3ddf1e17265d65e16a25f6face"
     },
     "应用/上位机-1109/tests/test_hall_adc_path.py": {
-      "bytes": 3556,
-      "sha256": "e87f89fdef987cbfc60568244113dad32fcdf248fc150eb10aa14824097d2bd3"
+      "bytes": 13124,
+      "sha256": "9a07816e24e6d517184e3aa1c8053a8595c0da3241996f4c6dbfeba8fb5d59b8"
     },
     "应用/上位机-1109/tests/test_hall_preview.py": {
       "bytes": 13326,
@@ -14537,8 +14537,8 @@
       "sha256": "b3f03c1803c77ac2d50f5232ef8cc2e835b081fbc783b4d91d4f2dd2d3814e15"
     },
     "应用/上位机-1109/tests/test_manual_force_alignment_ui.py": {
-      "bytes": 12836,
-      "sha256": "91457697e20780379b3715bda8abbe63c0e66931e45bec281ca2635ae6a13ae3"
+      "bytes": 12874,
+      "sha256": "a6b339837081c4b5d060a8bdf363cc794f7625d82461bea9dcfa75f0d4a8f78b"
     },
     "应用/上位机-1109/tests/test_manual_force_defaults.py": {
       "bytes": 11169,
@@ -14557,28 +14557,28 @@
       "sha256": "2c03412d9fa9e90c1ca1a66b7cda7d2d9c968b95572a194183328106c33302c4"
     },
     "应用/上位机-1109/tests/test_phase_pwm_live.py": {
-      "bytes": 10641,
-      "sha256": "f9bd4362dcc4a2627585d6746fb5149337f8f9673177b6cce0c35241dc8e78fe"
+      "bytes": 10093,
+      "sha256": "9a2abbedced044ad0ab2b24c4343619a316129f7fb3693801f60c408020564fe"
     },
     "应用/上位机-1109/tests/test_position_lut.py": {
-      "bytes": 9845,
-      "sha256": "f24d783af3102b44ada2505adc1fe8d5bda6fe25c0ed948b2a6dedc43dec309f"
+      "bytes": 12612,
+      "sha256": "7ed0b8f94c74be2adcfd9d0afef88ab86c416c5c4113afa9669dd5c947588eb5"
     },
     "应用/上位机-1109/tests/test_report_chart_zoom.py": {
       "bytes": 34038,
-      "sha256": "a0b2ecddd7a3ea46a84deb99f4bd01a5f28ba65ad1635cefc1b972610ae54974"
+      "sha256": "afb07846f2d677cf176123485e01868a78539b2341805094e80f7f8fb00aeac1"
     },
     "应用/上位机-1109/tests/test_report_force_button.py": {
-      "bytes": 20290,
-      "sha256": "f628c0185ac6b327097c47ea3fea857b4c6782929a74ccaa97d36c99cebfb143"
+      "bytes": 21494,
+      "sha256": "9eec6bcadca1c6d44f10573283877f47fe2b7c8b9c4f20ce52a25a09565a5215"
     },
     "应用/上位机-1109/tests/test_report_plot_data.py": {
       "bytes": 2598,
       "sha256": "a7188b995d3571ffd17d2620f9799927a7fba587a3ab143c67da5db5378f50f1"
     },
     "应用/上位机-1109/tests/test_restore_hall_parameters.py": {
-      "bytes": 14361,
-      "sha256": "27254d88efa8d3d91d3bb599568460248071db27526b134c733d996b7c931092"
+      "bytes": 17406,
+      "sha256": "1479708a84a6d48b355dffb8789587e38ceaa1387a03fb8b0afc6ea1544fedd1"
     },
     "应用/上位机-1109/tests/test_roundtrip_delay.py": {
       "bytes": 4753,
@@ -14589,20 +14589,20 @@
       "sha256": "55ecc40d83bcdab9907ed4a72237b2773e40264df98bac54d66c47d0361bc7b5"
     },
     "应用/上位机-1109/tests/test_sequence_order.py": {
-      "bytes": 7163,
-      "sha256": "f3d8a8a6b5413111712b62f98fcbc2f45682bac0e67c1eddfb5ccab03877330a"
+      "bytes": 7322,
+      "sha256": "7ed7a0f1b329a670837cd59bc2e83558954347c6c2136017f4fe0abd19b80a5b"
     },
     "应用/上位机-1109/tests/test_sequence_power_consent.py": {
-      "bytes": 7887,
-      "sha256": "c03ca453f570c5fc3e4f04f8e4a14996dea92d3826f7e2d8365682207d283fce"
+      "bytes": 12696,
+      "sha256": "ff0d1da29913cb94f83041e25462f737791236eed1440732a12710884b7728ad"
     },
     "应用/上位机-1109/tests/test_sequence_ui_order.py": {
-      "bytes": 17078,
-      "sha256": "32e383927cf7493df2de805e171180e14d1de306c4649f9f606b4bc1a22a4ef7"
+      "bytes": 18380,
+      "sha256": "8cfffd79e8339866344c3928b1184d716023f9af2978b3771ebd9181b3389d69"
     },
     "应用/上位机-1109/tests/test_sim_alignment_handoff.py": {
-      "bytes": 11189,
-      "sha256": "811b14287e29cce4729c7ed69f943ceb743c81a3e72903df9476d041e7ccc34a"
+      "bytes": 16434,
+      "sha256": "cfd0ad0f1797438816ecf557ed04518403e7ffc6a0b9eebfafc7fdbc32114b7c"
     },
     "应用/上位机-1109/tests/test_standalone_report.py": {
       "bytes": 13893,
@@ -14613,8 +14613,8 @@
       "sha256": "189b5b4ad58336e475f14bc9926cc3f06bd9204757e53488453b655e3c8e72c1"
     },
     "应用/上位机-1109/tests/test_thrust_original_flow.py": {
-      "bytes": 5454,
-      "sha256": "f5b9e36e75c68d0d24f043befcbc8b847625adeaa2488b03c54f814b9a1fadbf"
+      "bytes": 5659,
+      "sha256": "4c334cbdd9f95cd03299b6d321cc0a3c0cd1daecca1717414c07614417a2cccc"
     },
     "应用/上位机-1109/tests/test_thrust_position_skip.py": {
       "bytes": 14147,
@@ -14633,8 +14633,8 @@
       "sha256": "b80dc570b8dc7cb89905972dc801c0e811ffb85158b8fede17110e9dc19a4704"
     },
     "应用/上位机-1109/tests/test_unified_firmware.py": {
-      "bytes": 66012,
-      "sha256": "41166056a24192651aff48836d0c107676cbde838002a173949cc6f46bfe92ef"
+      "bytes": 66158,
+      "sha256": "86012419a2488bf4ee43ac1445b11128f0cb319507634ba64bdb3c7bebf9bd52"
     },
     "应用/上位机-1109/tests/test_vector_analysis.py": {
       "bytes": 11393,
@@ -14645,8 +14645,8 @@
       "sha256": "76ad4672a8cf7b8c5c7d2b37e1a65092ae404207a51725f02032ceec4c038147"
     },
     "应用/上位机-1109/tests/test_vector_can_recovery.py": {
-      "bytes": 10603,
-      "sha256": "842126466fc1646e6b762ffa7ed58a6c8f228ee4e9cbfe0feaadeffc8b2ef3d5"
+      "bytes": 14139,
+      "sha256": "0c9839a7086fcf16c3647070e1ec95b11b809a1fa3002468f503a98e872ffaa0"
     },
     "应用/上位机-1109/tests/test_vector_compensation.py": {
       "bytes": 17026,
@@ -14656,21 +14656,17 @@
       "bytes": 7020,
       "sha256": "93bf840885898890e85b96f4282339a8f9f81d9b223ea860782ea4e9830d7c84"
     },
-    "应用/上位机-1109/tests/test_vector_resume.py": {
-      "bytes": 8741,
-      "sha256": "8ba751eee96b62178872941b579c72a7ff28d043094c63bf6774f75c7dc11b08"
-    },
     "应用/上位机-1109/tests/test_vector_sample_gaps.py": {
       "bytes": 2843,
       "sha256": "c0900c3b0d56d2f3989b5981e8b1072631a330d63ff15c580462174117bd44c4"
     },
     "应用/上位机-1109/tests/test_vector_scan_transport.py": {
-      "bytes": 32955,
-      "sha256": "83b7b3cfefb1765570e626c06f43bbb3d34c2de1dccc2fb8928db8e460b07aa9"
+      "bytes": 27458,
+      "sha256": "1076de25fb4d7d8d32e706e7b56a59b56409fe5f6095a319dc73d54a491d22b3"
     },
     "应用/上位机-1109/tests/verify_force_sweep_flow.py": {
-      "bytes": 9220,
-      "sha256": "6112d77e03863f30072f87e556e657ac4f288a407d98358cc64c1358bba7733e"
+      "bytes": 8775,
+      "sha256": "d1e76d5fb7e8689116fd80f98684f26b7d0733fcb11ffed6303f185fb330d4bf"
     },
     "应用/上位机-1109/tools/bench_alignment_compare.py": {
       "bytes": 5507,
@@ -14689,20 +14685,20 @@
       "sha256": "b28720ef80c4e4eb71094d7d4edb9b5018e994047000bfc2bcb3be18a43d2af5"
     },
     "应用/上位机-1109/tools/bench_elec_scale.py": {
-      "bytes": 29179,
-      "sha256": "9a75fb0d30fdecb8ca929f9a6efe5dd04ddf43b2c4f429fd38580ed7ac47ec83"
+      "bytes": 29220,
+      "sha256": "ed5dc231359a084abf05048fb4f10ca57f365c73dededeb404376f5a53e890c2"
     },
     "应用/上位机-1109/tools/bench_force_angle.py": {
-      "bytes": 45301,
-      "sha256": "19a554aaff8e6f84062e259fda8554cb93fd65d6356c6ef85ea6823d92ac3537"
+      "bytes": 48866,
+      "sha256": "fb261efda480cba680be4b1804aa565de38b1475bb1721b1d824f6278d88ff21"
     },
     "应用/上位机-1109/tools/bench_force_angle_math.py": {
-      "bytes": 22424,
-      "sha256": "9716de987b81e12b413a7fb6f4d36df60e1a95c717b8025b10aa7d1cd60fb856"
+      "bytes": 23021,
+      "sha256": "b0fbf726ac6836a290013e314bd3339376652ba3762df5a59e49628da0292bd5"
     },
     "应用/上位机-1109/tools/bench_force_angle_stream.py": {
-      "bytes": 8467,
-      "sha256": "43806c7b98c1564834ec3a82c6030ab8a07486551b3d72faeddfc178e4283dec"
+      "bytes": 8759,
+      "sha256": "9fa18614dd0fbb19a7dba6b8e6d384fbb912c88ff7150161d05bb3e6917648e0"
     },
     "应用/上位机-1109/tools/bench_force_plot.py": {
       "bytes": 8304,
@@ -14761,16 +14757,16 @@
       "sha256": "d4496701fb3d8514e1d1fae87f8662f303fb1ebcb3b66d16d8accc5ed510273b"
     },
     "应用/上位机-1109/tools/bench_phase_pwm.py": {
-      "bytes": 71269,
-      "sha256": "f85306fa48700b8a48daed05815a2eab104bce2277b2ec063a4b8af4b6877123"
+      "bytes": 71707,
+      "sha256": "d0d8c3a16aeb7c18ecb71ab5e2e207ae504007d187010d2c95ce2a8ff88496d7"
     },
     "应用/上位机-1109/tools/bench_rated_thrust.py": {
       "bytes": 21034,
       "sha256": "f6a6974aab2f9b8a71e867bd33007bb93d9fac746b3c524efecd559470ba27f2"
     },
     "应用/上位机-1109/tools/bench_rs485.py": {
-      "bytes": 21587,
-      "sha256": "e043df524efdadddee5e1d4a5a44a78018580490c47a1ddb44aeec2cd99a35e6"
+      "bytes": 21712,
+      "sha256": "f0b8b77aaea51558d28ad4b040c95ac88b9daab8c7c88c9c070bf8eeb41f4502"
     },
     "应用/上位机-1109/tools/bench_rs485_stress.py": {
       "bytes": 5415,
@@ -14781,12 +14777,12 @@
       "sha256": "413bd33c77144a7f98938284e2bac2e307c8ef6e928e208160a923e45a3ef40a"
     },
     "应用/上位机-1109/tools/bench_static_capture.py": {
-      "bytes": 14510,
-      "sha256": "4cc71e2425698341e0d3965cd8936b0e5d6aaf9c93246bb5b033f22deb27cd9c"
+      "bytes": 14549,
+      "sha256": "23d78b8453905f6785a4068a6d4ecac5751d7108966e2f9340a6e4ff123f868a"
     },
     "应用/上位机-1109/tools/bench_stepper.py": {
-      "bytes": 66446,
-      "sha256": "0b6a8f22f5f8fb93aab55a191909bbb1dc48169b2ece23fc5567789d3b16d559"
+      "bytes": 69363,
+      "sha256": "620e1e748f6d40dc7dfabbbe521a98b8f1603dd9c28ef60a4c908f95268c0f10"
     },
     "应用/上位机-1109/tools/bench_telemetry.py": {
       "bytes": 4890,
@@ -14829,12 +14825,8 @@
       "sha256": "f304a1e90e0f23dbfd834b78b6924932f55758f65d1a909a1fd88bfdd03004d2"
     },
     "应用/上位机-1109/生产配置.json": {
-      "bytes": 5695,
-      "sha256": "7af130d00a5572cd46694f379d316946f268dcf398a674ba1255a01dc4ec8e73"
-    },
-    "应用/上位机-1109/连续采样能力.json": {
-      "bytes": 797,
-      "sha256": "599e65d33258dce15a2333ad6e42a909f9b4954c3cb9da734439178d334a0a82"
+      "bytes": 5568,
+      "sha256": "6730acccb6888c7b95575d0e708421d11f9960407a7d366929d9e5706500464c"
     },
     "应用/原版固件/LinearMotorA.bin": {
       "bytes": 54760,
@@ -14914,23 +14906,23 @@
     },
     "应用/统一测试固件/LinearMotorA.bin": {
       "bytes": 53984,
-      "sha256": "48f704a1622b75e861ec75db999441249a750be70018f1884e9610cc4bfc6004"
+      "sha256": "6d505f8af6d10d29ab2b4ef4c37495a18c98f1e666d98de1d80423896ede8682"
     },
     "应用/统一测试固件/LinearMotorA_S.bin": {
-      "bytes": 53888,
-      "sha256": "5b50f638192c718bc303e04f5231017a383783d69dd142c116a54f734617dbc0"
+      "bytes": 53872,
+      "sha256": "ad6ffdce22462e7bcbfecada4f455bc8579fbf1c3eb02392e1fcb8814142ecb2"
     },
     "应用/统一测试固件/LinearMotorB.bin": {
       "bytes": 53984,
-      "sha256": "34dd131c2fc8c0bbf104b2d8a5e9230242aa2ad52a03ebfe52820b74bd7deb87"
+      "sha256": "8949bd9ddf9a497e2293acb0304a8407e8b62260712bf4fbed3f8860fb62c7cd"
     },
     "应用/统一测试固件/LinearMotorB_S.bin": {
-      "bytes": 53888,
-      "sha256": "881d713733fdae8bad2fdbcba84a64913ba410709c388bd68f5e51d31698abef"
+      "bytes": 53872,
+      "sha256": "442de05bead111fadb27151b43d0d905667fe5432d73e680f4312423661a8211"
     },
     "应用/统一测试固件/build_manifest.json": {
-      "bytes": 27045,
-      "sha256": "3d1ad5e144c47843bcaec4b8170895be01db18801d8008599e4b75f661cdaa1c"
+      "bytes": 26904,
+      "sha256": "e404c20f646985bab29b80f748dd2f48c77178411553d895f2c738ba5e2da7b2"
     },
     "模拟启动.bat": {
       "bytes": 446,
@@ -14995,6 +14987,94 @@
     "驱动/安装串口驱动_管理员运行.bat": {
       "bytes": 278,
       "sha256": "0ae0c7e62d7cdd4adbd4faf20ec951326bf0c2361989a667d1a42755767dad56"
+    },
+    "应用/上位机-1109/prod_angle_resume.py": {
+      "bytes": 13028,
+      "sha256": "7ed54d8d8f447639ab8b0c39025cc67654243e71676381e61902abe2f7822aaf"
+    },
+    "应用/上位机-1109/prod_elec_lut_import.py": {
+      "bytes": 7200,
+      "sha256": "013c3f153c56c757577b1c51b51a7ce859ccfb5ca51cee42aeac563ac30f7042"
+    },
+    "应用/上位机-1109/prod_fixed_angle.py": {
+      "bytes": 12361,
+      "sha256": "7bc99a2e211ecb127e9354f772e6c4e8a2cc656205287ca606b3a20249ebd2bc"
+    },
+    "应用/上位机-1109/prod_fixed_angle_scan.py": {
+      "bytes": 12389,
+      "sha256": "2e57dafad31ee8ef74051b9e28e73c8ebc5de7a4e7ec58f7491d043bba56e426"
+    },
+    "应用/上位机-1109/prod_kb_sweep.py": {
+      "bytes": 61640,
+      "sha256": "e7a8990165a6aaabdd828258106d639f5f8071eba71cd6d4ab0de984235a6081"
+    },
+    "应用/上位机-1109/prod_measured_force_report.py": {
+      "bytes": 5439,
+      "sha256": "c3c0a8b1d8abfe71a4f67b6dc9e854bf414dd79678951dd5f17b06a967ca1fa7"
+    },
+    "应用/上位机-1109/prod_stage_flash.py": {
+      "bytes": 27469,
+      "sha256": "2d38851a9c5797623ebd32ec21c56ae3d358a71c1829de5bfdf7bfe8d793d25b"
+    },
+    "应用/上位机-1109/prod_thrust_scan.py": {
+      "bytes": 22035,
+      "sha256": "ca2400dab10ba4604c2059457ef218e0c6dcf38e70687395c9aa73f68d0eddf5"
+    },
+    "应用/上位机-1109/tests/test_angle_resume.py": {
+      "bytes": 9325,
+      "sha256": "b92248f45aca08240fd0a4e559787f86786ddce0ac020859c97e4752e3d8a201"
+    },
+    "应用/上位机-1109/tests/test_fixed_angle.py": {
+      "bytes": 8600,
+      "sha256": "dec0baf64a3f67d18ecd32a5976515158fd269d8bf31dd33ca88db776a4e94ac"
+    },
+    "应用/上位机-1109/tests/test_four_angle_thrust_capture.py": {
+      "bytes": 9856,
+      "sha256": "361708f410a267f4ce8b13d1d9d17dac1c00bfbdec8754095d58f0f28fe63a58"
+    },
+    "应用/上位机-1109/tests/test_kb_sweep_and_flash_flow.py": {
+      "bytes": 68404,
+      "sha256": "4f43828b17dcaf46502277eb98ad84034522ccd53924810ef88fff06b228ba1e"
+    },
+    "应用/上位机-1109/tests/test_reordered_flow_resume.py": {
+      "bytes": 3737,
+      "sha256": "06ff3fc96fa55c47d8a4b2c567091ac4b57f33824abeab20eefa796f6195413b"
+    },
+    "应用/上位机-1109/tests/test_stage_flash.py": {
+      "bytes": 15733,
+      "sha256": "da3ea2b7ad0d0a5f9fffe63fd23d900942c2ec7558a4c6227a1cd60891f92df9"
+    },
+    "应用/上位机-1109/tests/test_staged_flash_report.py": {
+      "bytes": 13820,
+      "sha256": "59f0358dc4813a707f61d6de6d657a184747caf572822bbbde5ef8fe46c2b854"
+    },
+    "应用/上位机-1109/tests/test_thrust_scan_report.py": {
+      "bytes": 5326,
+      "sha256": "a235271620802715618e6a1870e227e99cfd79890334911a046d57e11f262b44"
+    },
+    "应用/上位机-1109/tools/bench_current_retest.py": {
+      "bytes": 6627,
+      "sha256": "021b38e5211049bb2a5adeb9eb2c5f154dbcbe9c89d660d3b659b9f55531ffe3"
+    },
+    "应用/上位机-1109/tools/bench_force_coverage.py": {
+      "bytes": 7228,
+      "sha256": "759440342dfa499694d8013afa652c35f776708b324c4a81c102533334ab5fed"
+    },
+    "应用/上位机-1109/prod_flash_live.py": {
+      "bytes": 2825,
+      "sha256": "cb2770340bf89e19a34c4048a8daea6aa280940bf86d3fc7d7669b70adbb5714"
+    },
+    "应用/上位机-1109/prod_timing.py": {
+      "bytes": 2088,
+      "sha256": "c6b5c0a08551ce08a25add7069b6bf01252dcc05c5c363011761fa9b1ef9b1f7"
+    },
+    "应用/上位机-1109/tests/test_measurement_timing.py": {
+      "bytes": 3866,
+      "sha256": "70fe892d6c12d712cd65a0638231409c5558848409a76549436d87db81b31819"
+    },
+    "应用/上位机-1109/tests/test_kb_live_curve.py": {
+      "bytes": 6254,
+      "sha256": "d9b170cea64065df016548afa2e120bb066009860a1c7342e5e8fe98ff969060"
     }
   }
 }

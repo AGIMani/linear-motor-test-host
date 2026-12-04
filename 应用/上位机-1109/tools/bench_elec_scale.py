@@ -41,10 +41,10 @@ def unwrap_deg(wrapped, target):
     return target + (wrapped - target + 180.) % 360. - 180.
 
 
-def vector_ccr(angle_deg, pwm):
+def vector_ccr(angle_deg, pwm, *, step_deg=45):
     angle_deg = finite(angle_deg, '指令角')
-    if abs(angle_deg / 45. - round(angle_deg / 45.)) > 1e-8:
-        raise ValueError('指令角须为45°的整数倍；累计角允许超过360°')
+    if abs(angle_deg / step_deg - round(angle_deg / step_deg)) > 1e-8:
+        raise ValueError(f'指令角须为{step_deg}°的整数倍；累计角允许超过360°')
     if int(pwm) != pwm or not 1 <= pwm <= MAX_VECTOR_PWM:
         raise ValueError(f'PWM矢量幅值须为1..{MAX_VECTOR_PWM}整数')
     # Full-scale cardinal vectors use 4199/0; no minimum 512-count common-mode

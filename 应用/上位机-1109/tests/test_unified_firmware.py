@@ -896,10 +896,12 @@ class AlignmentRegressionTests(unittest.TestCase):
         app._authorize_measurement()
         # These firmware-gate tests stop before motion. The active workpiece
         # already has the completed passive-force capture required by this node.
-        app.session = NS(folder=folder, data={'measurements': {'hall': {'state': 'completed'}}})
-        app.sequence.start_single('elec_alignment', completed={'hall'})
+        app.session = NS(folder=folder, data={'measurements': {
+            'hall': {'state': 'completed'}, 'phase_hall': {'state': 'completed'}}})
+        app.sequence.start_single('elec_alignment', completed={'hall', 'phase_hall'})
         app.sequence_recipe = app.recipe()
         app.sequence_channel = app.channel.get().strip()
+        app._sequence_prior_ready = Mock(return_value=(True, ''))
         app._sequence_firmware_ready = Mock(return_value=(True, '已核验'))
         app.refresh_records = Mock()
         return app
@@ -1015,12 +1017,12 @@ class FirmwareFlowTests(unittest.TestCase):
         h._sequence_revoke_ota=Mock();h._sequence_reset_alignment_preparation=Mock()
         return h,receipt
 
-    def test_all_three_tasks_reuse_request_without_ota(self):
+    def test_all_four_tasks_reuse_request_without_ota(self):
         h,receipt=self.harness();connection=(id(h.can.client),5,'0')
         with patch('prod_firmware.assess_ota_receipt',return_value=NS(can_start=True,receipt=receipt)), \
              patch('prod_firmware.create_ota_request') as create:
             from prod_sequence import ORDER
-            self.assertEqual(ORDER, ('hall','elec_alignment','phase_hall'))
+            self.assertEqual(ORDER, ('hall','phase_hall','elec_alignment','thrust_scan'))
             for task in ORDER:
                 h.sequence_version=(connection,dict(receipt['app']))
                 h.sequence_version_scope=h._sequence_firmware_scope(task)

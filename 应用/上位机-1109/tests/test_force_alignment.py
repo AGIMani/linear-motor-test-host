@@ -8,7 +8,7 @@ import numpy as np
 
 APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP))
-from prod_force_alignment import auto_align_force
+from prod_force_alignment import auto_align_force, display_force_segments
 from prod_analysis import STATUS_PAIRED, STATUS_OUTSIDE_COMMON
 
 
@@ -34,6 +34,32 @@ def rows(delta=.6, sign=1, start='zero', func=waveform, return_gain=1.):
 
 
 class ForceAlignmentTests(unittest.TestCase):
+
+    def test_display_draws_only_continuous_pairs_between_cropped_ends(self):
+        force = auto_align_force(rows(.135, sign=-1))
+        segments = display_force_segments(force)
+        paired = [row for row in force['pairs'] if row['status'] == STATUS_PAIRED]
+        self.assertEqual(segments, [paired])
+        self.assertGreater(len(paired), 50)
+        self.assertLess(len(paired), len(force['pairs']))
+        for keep_row in (True, False):
+            gap = copy.deepcopy(force)
+            if keep_row:
+                gap['pairs'][12]['status'] = '数据无效'
+            else:
+                del gap['pairs'][12]
+            self.assertEqual(len(display_force_segments(gap)), 2)
+
+    def test_display_respects_capture_segments_and_legacy_grid(self):
+        positions = (-.9, -.6, -.3)
+        pairs = [dict(status=STATUS_PAIRED, target_stroke_mm=x) for x in positions]
+        self.assertEqual(display_force_segments({'pairs': pairs}), [pairs])
+        for i, pair in enumerate(pairs):
+            pair['interpolation_sources'] = dict(forward=[dict(point_index=i, capture_segment=int(i>0))])
+        self.assertEqual(display_force_segments({'pairs': pairs}), [pairs[:1], pairs[1:]])
+        static = [dict(status=STATUS_PAIRED, cycle=c, target_stroke_mm=x, forward_position_mm=x)
+                  for c in (1, 2) for x in (0., 1., 2.)]
+        self.assertEqual(display_force_segments({'pairs': static}), [static[:3], static[3:]])
     def test_known_positive_and_negative_shift_both_travel_signs_and_start_ends(self):
         for delta in (-.6,.6):
             for sign in (-1,1):

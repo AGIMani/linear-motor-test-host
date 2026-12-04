@@ -1,4 +1,4 @@
-"""Hardware-free sequencing and result gates for the three production experiments.
+"""Hardware-free sequencing and result gates for the production experiments.
 
 The controller never moves a motor or sets an operator confirmation.  The UI
 owns preflight checks, job creation and retry scheduling.  Associate the token
@@ -11,10 +11,12 @@ import json
 import math
 from pathlib import Path
 
+from prod_fixed_angle import FIGURE, KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, TRIALS, SCHEMA as FIXED, VECTOR_SCHEMAS
 from prod_analysis import VECTOR_THRUST_FORMULA_VERSION, vector_thrust_coefficient
+from prod_recipes import TASKS
 
 
-ORDER = ('hall', 'elec_alignment', 'phase_hall')
+ORDER = tuple(TASKS)
 AUTO_TASKS = ORDER
 HALL_COEFFICIENTS = ('C0_MM', 'C1', 'A2_MM', 'B2_MM', 'A4_MM', 'B4_MM')
 
@@ -30,6 +32,7 @@ class SequenceController:
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
         self.current = None
         self.single_task = None
+        self.single_current_retest = False
         self.phase = 'idle'
         self.error = ''
         self._serial = 0
@@ -50,6 +53,7 @@ class SequenceController:
         self.states = dict.fromkeys(ORDER, 'pending')
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
         self.current = self.single_task = self._attempt = None
+        self.single_current_retest = False
         self.phase, self.error = 'idle', ''
         return 'idle'
 
@@ -57,6 +61,7 @@ class SequenceController:
         if self.active:
             raise RuntimeError('已有流程进行中，请先停止当前流程')
         self.single_task = None
+        self.single_current_retest = False
         self.states = dict.fromkeys(ORDER, 'pending')
         self.states[ORDER[0]] = 'active'
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
@@ -87,6 +92,7 @@ class SequenceController:
         if not set(ORDER[:ORDER.index(task)]).issubset(done):
             raise ValueError('前序实验尚未全部完成并通过结果检查')
         self.single_task = None
+        self.single_current_retest = False
         self.states = {name: 'done' if name in done else 'pending' for name in ORDER}
         self.states[task] = 'active'
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
@@ -94,7 +100,7 @@ class SequenceController:
         self.phase = 'waiting'
         return 'start_next'
 
-    def start_single(self, task, completed=()):
+    def start_single(self, task, completed=(), *, current_only=False):
         """Run one node independently, retaining any other completed results.
 
         Firmware and physical checks remain the UI's responsibility. A pause
@@ -116,6 +122,7 @@ class SequenceController:
         self.current, self.error, self._attempt = task, '', None
         self.phase = 'waiting'
         self.single_task = task
+        self.single_current_retest = current_only
         return 'start_next'
 
     def cancel(self, reason='操作者停止流程'):
@@ -223,7 +230,7 @@ def _files_ready(folder, names):
     return True, ''
 
 
-def result_ready(task, result, folder):
+def result_ready(task, result, folder, *, use_recorded_thrust_window=False):
     """Check that every required fit and chart exists, ignoring fit quality.
 
     This gate applies to current production-format hall/thrust outputs.  A low
@@ -231,7 +238,7 @@ def result_ready(task, result, folder):
     absent/NaN coefficients, empty plot data, insufficient dynamic sampling
     coverage and failed exports do.
     """
-    if task not in ('elec_alignment', 'hall', 'thrust'):
+    if task not in ('elec_alignment', 'hall', 'phase_hall', 'thrust_scan', 'thrust'):
         return False, '该实验没有自动拟合检查规则：' + str(task)
     if not isinstance(result, dict) or not result:
         return False, '尚未生成实验结果'
@@ -241,14 +248,147 @@ def result_ready(task, result, folder):
         folder = Path(folder)
     except (TypeError, ValueError):
         return False, '实验结果目录无效'
+    if task == 'thrust_scan':
+        if result.get('force_retest_angles'):
+            return False, '原测角度仍缺往返测力数据'
+        if (result.get('current_retest') or {}).get('pending'):
+            return False, '仍有原测位置待补测电流'
+        try:
+            raw = json.loads((folder/'自动往返原始数据'/'result.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError) as exc:
+            return False, '无法核验本轮往返和关断记录：'+str(exc)
+        if (not isinstance(raw, dict) or raw.get('state') != 'completed' or
+                raw.get('complete_scans') != result.get('complete_scans') or
+                raw.get('shutdown_confirmed') is not True or raw.get('stop_confirmed') is not True):
+            return False, '原始记录未确认全部往返完成、励磁关闭和步进停稳'
+        from prod_thrust_scan import EXPORTS, PEAK_WINDOWS_MM, SCHEMA
+        from prod_vector_scan import THRUST_ANGLES
+        peaks = result.get('angle_peaks') or []
+        window = result.get('peak_window_mm')
+        expected_angles = THRUST_ANGLES
+        scan_config = result.get('scan_config')
+        profile = scan_config.get('motor_profile') if isinstance(scan_config, dict) else None
+        profile = profile or result.get('motor_profile')
+        if profile is not None and not isinstance(profile, str):
+            return False, '推力系数结果中的电机规格无效'
+        expected_window = PEAK_WINDOWS_MM.get(profile)
+        if window is None and expected_window and not use_recorded_thrust_window:
+            return False, '该电机规格的取峰区间尚未应用，请恢复工件记录以重新计算'
+        if window is not None:
+            skipped = result.get('skipped_angles')
+            valid_bounds = (isinstance(window, (list,tuple)) and len(window)==2 and all(_finite(v) for v in window)
+                            and window[0] < window[1])
+            matches = use_recorded_thrust_window or any(window == list(bounds) for motor, bounds in PEAK_WINDOWS_MM.items()
+                                                        if profile is None or motor == profile)
+            if (not valid_bounds or not matches or not isinstance(skipped, list)
+                    or any(not isinstance(p, dict) or p.get('command_deg') not in THRUST_ANGLES
+                           or not p.get('skip_reason') for p in skipped)):
+                return False, '取峰区间与电机规格不符，或无峰角度的记录不完整'
+            excluded = {p['command_deg'] for p in skipped}
+            if len(excluded) != len(skipped):
+                return False, '无峰角度有重复记录'
+            expected_angles = [a for a in THRUST_ANGLES if a not in excluded]
+        if (result.get('measurement_schema') != SCHEMA
+                or result.get('measurement_complete') is not True or result.get('complete_scans') != list(range(1, 2 * len(THRUST_ANGLES) + 1))
+                or not peaks or len(peaks) != len(expected_angles)):
+            return False, result.get('error') or '给定角度的峰值或无峰记录尚未完成'
+        for angle, peak in zip(expected_angles, peaks):
+            if (not isinstance(peak, dict) or peak.get('command_deg') != angle or not all(_finite(peak.get(k))
+                    for k in ('position_mm', 'forward_force_N', 'reverse_force_N', 'mean_force_N'))):
+                return False, f'{angle}° 的峰值记录不完整'
+            if window and not window[0] <= peak['position_mm'] <= window[1]:
+                return False, f'{angle}° 的推力峰值超出规定的取峰区间'
+            force = (peak['forward_force_N'] + peak['reverse_force_N'])/2
+            if (result.get('all_measured_forces') and peak.get('kt_N_per_A') is None
+                    and peak != result.get('selected_peak') and math.isclose(force, peak['mean_force_N'])):
+                continue
+            if not all(_finite(peak.get(k)) for k in ('forward_current_A','reverse_current_A','mean_current_A','kt_N_per_A')):
+                return False, f'{angle}° 的峰值电流待补测'
+            current = (peak['forward_current_A'] + peak['reverse_current_A'])/2
+            if (current <= 0 or min(peak['forward_current_A'], peak['reverse_current_A']) < 0
+                    or not math.isclose(force, peak['mean_force_N']) or not math.isclose(current, peak['mean_current_A'])
+                    or not math.isclose(force/current, peak['kt_N_per_A'])):
+                return False, f'{angle}° 的去回程力、电流与推力系数记录不一致'
+        if result.get('selected_peak') != max(peaks, key=lambda p: p['mean_force_N']):
+            return False, '最终取值与有效角度的平均力极大值不一致'
+        return _files_ready(folder, [*EXPORTS, '自动往返原始数据/points.csv'])
+    if task == 'phase_hall':
+        if result.get('state') != 'completed':
+            return False, '电流对霍尔影响尚未完成'
+        try:
+            from prod_position_protocol import extract_current_comp_groups
+            extract_current_comp_groups(result)
+        except Exception as exc:
+            return False, '电流补偿参数尚未有效生成：' + str(exc)
+        return _files_ready(folder, ['结果.json', 'points.csv', 'linear_fits.csv',
+                                     'linear_fits.json', 'current_vs_hall_all.png'])
+    if task == 'elec_alignment' and result.get('calibration_schema') == KB_B_SWEEP_SCHEMA:
+        if (result.get('measurement_complete') is not True
+                or not all(_finite(result.get(k)) for k in ('best_b_deg', 'best_k_board', 'best_b_board', 'best_net_force_N'))
+                or not (result.get('scan') or [])):
+            return False, result.get('error') or 'Kx+B 电角度 B 扫参尚未完成'
+        files = ['结果.json', 'B扫参汇总.csv', 'B扫参曲线.png']
+        preflight = result.get('preflight_flash') or {}
+        if preflight.get('alignment_range'):
+            from prod_position_lut import alignment_stroke
+            scan = result.get('scan_config') or {}
+            try:
+                stroke = alignment_stroke(result['recipe'], preflight)
+            except (KeyError, TypeError, ValueError):
+                return False, '局部板表的来源或有效行程无效'
+            if [scan.get('start_mm'), scan.get('end_mm')] != stroke:
+                return False, '电角度标定的实际扫描行程与局部板表不符'
+        if (result.get('scan_config') or {}).get('b_reference') in ('candidate_deg', 'ruler_zero'):
+            receipt = result.get('kb_flash_receipt') or {}
+            if (not receipt.get('verified') or not receipt.get('from_flash')
+                    or receipt.get('k_rad_per_mm') != result['best_k_board']
+                    or receipt.get('b_rad') != result['best_b_board']):
+                return False, '标定 K/B 尚未通过 Flash 组 9 回读校验'
+            files.append('电角度KB写板回读.json')
+        return _files_ready(folder, files)
+    if task == 'elec_alignment' and result.get('calibration_schema') == KB_SWEEP_SCHEMA:
+        from prod_kb_sweep import SWEEP_ANGLE_FIG, SWEEP_TRIALS_CSV
+        fit = result.get('fit') or {}
+        thrust_fit = result.get('thrust_fit') or {}
+        positions = result.get('positions') or []
+        if fit.get('valid') is not True or fit.get('method') != KB_SWEEP_SCHEMA or not fit.get('points_detail'):
+            return False, fit.get('reason') or '扫参法电角度标定尚未生成有效 K/B'
+        if not (_finite(fit.get('slope_zeroed_rad_per_mm')) and _finite(fit.get('intercept_at_zero_rad'))):
+            return False, '扫参法缺少有效的弧度制 K/B 参数'
+        if thrust_fit.get('valid') is not True or len(positions) != 8:
+            return False, thrust_fit.get('reason') or '八位置闭环推力系数尚未全部生成'
+        for idx, pos in enumerate(positions, 1):
+            kt = (pos or {}).get('kt') or {}
+            if not isinstance(pos, dict) or pos.get('completed') is not True or not all(
+                    _finite(kt.get(k)) for k in ('kt_N_per_A', 'intercept_N', 'r2')):
+                return False, f'位置 {idx} 推力系数尚未完成有效拟合'
+        req_files = [
+            '结果.json', 'fit.json', SWEEP_TRIALS_CSV, '电角度峰值.csv',
+            '八位置推力系数.csv', '八位置电流档位.csv', '推力系数拟合.json',
+            f'{SWEEP_ANGLE_FIG}.png', '电角度拟合残差.png', '位置推力系数.png', '扫描力曲线.png',
+        ] + [f'位置{i}/曲线.png' for i in range(1, 9)]
+        return _files_ready(folder, req_files)
     if task == 'elec_alignment':
+        from prod_angle_resume import capture_dir
         from prod_vector_reprocess import MARKER
+        try:
+            raw_folder = capture_dir(folder)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return False, '无法读取电角度续测记录：'+str(exc)
         if (folder/MARKER).exists():
             return False, '校正结果尚未完整保存，请恢复工件记录以重新生成'
         compensation = result.get('force_compensation')
         if compensation is not None and (not isinstance(compensation, dict) or compensation.get('state') != 'applied'):
             return False, (compensation.get('reason') if isinstance(compensation, dict) else '') or '尚未生成经 1 mm/s 基线校正的八点推力系数'
-        if (result.get('calibration_schema') != 'force_peak_vector_v1'
+        fixed = result.get('calibration_schema') == FIXED
+        if fixed:
+            fit = result.get('fit') or {}
+            if fit.get('valid') is not True or fit.get('method') != FIXED or not fit.get('points_detail'):
+                return False, fit.get('reason') or '定点扫角未获得有效偏置'
+            ready, reason = _files_ready(raw_folder, [TRIALS])
+            if not ready:
+                return False, reason
+        if (result.get('calibration_schema') not in VECTOR_SCHEMAS
                 or result.get('measurement_complete') is not True
                 or result.get('complete_scans') != list(range(1, 17))
                 or not ((result.get('fit') or {}).get('valid') or (result.get('fit') or {}).get('reason'))
@@ -272,7 +412,7 @@ def result_ready(task, result, folder):
                     not math.isclose(point['kt_N_per_A'], vector_thrust_coefficient(force, opposite, current, version), rel_tol=1e-8)):
                 return False, '同位置峰谷、电流与推力系数记录不一致'
         try:
-            raw = json.loads((folder/'自动往返原始数据'/'result.json').read_text(encoding='utf-8-sig'))
+            raw = json.loads((raw_folder/'result.json').read_text(encoding='utf-8-sig'))
         except (OSError, ValueError) as exc:
             return False, '无法核验本轮往返和关断记录：'+str(exc)
         if (not isinstance(raw, dict) or raw.get('state') != 'completed' or
@@ -281,10 +421,15 @@ def result_ready(task, result, folder):
             return False, '原始记录未确认全部往返完成、励磁关闭和步进停稳'
         return _files_ready(folder, ['结果.json', 'fit.json', '八位置推力系数.csv', '八位置去回程峰谷.csv',
                                      '八位置推力系数拟合.csv', '电角度峰值.csv', '推力系数拟合.json',
-                                     '电角度标定_磁栅.png', '位置推力系数.png', '扫描力曲线.png',
-                                     '自动往返原始数据/points.csv'])
+                                     (FIGURE+'.png') if fixed else '电角度标定_磁栅.png', '位置推力系数.png', '扫描力曲线.png',
+                                     raw_folder.resolve()/'points.csv'])
     files = ['结果.json', '测量曲线.png', '测量曲线.svg']
     if task == 'hall':
+        from prod_workflow import spatial_hall_result
+        try:
+            result = spatial_hall_result(result, folder, only_if_coverage_stale=True)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return False, '历史采样记录无法核验：'+str(exc)
         if result.get('speed_sweep') or (folder/'三档往返.json').is_file():
             from prod_force_sweep import verify_exports
             try:
@@ -292,10 +437,9 @@ def result_ready(task, result, folder):
             except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                 return False, '三档往返结果不完整：'+str(exc)
         if result.get('hall_fitted') is False:
-            detail = result.get('hall_fit_error') or next((note for note in result.get('notes', [])
-                if isinstance(note, str) and note.startswith('霍尔位置标定失败')), '')
-            if detail:
-                return False, detail
+            hall_err = result.get('hall_fit_error') or next((n for n in (result.get('notes') or ())
+                             if isinstance(n, str) and n.startswith('霍尔位置标定失败')), '')
+            return False, hall_err or '霍尔 0.1 mm 位置表生成失败，请检查工件零点与原始数据'
         if result.get('sampling_coverage', {}).get('sufficient') is False:
             return False, '连续采样数据不足，请降低速度后重新测量齿槽力/摩擦力与霍尔'
         coefficients = result.get('firmware_coefficients') or {}

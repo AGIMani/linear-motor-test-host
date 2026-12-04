@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import time
+import webbrowser
 from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,9 +15,9 @@ from tkinter import ttk
 
 from prod_dynamic_sampling import read_analysis_force_rows
 from prod_analysis import located_force
-from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION
+from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION, display_force_segments
 from prod_dynamic_speed import resolve_speed
-from prod_force_speed_comparison import hall_result_speed, speed_label, speed_palette
+from prod_force_speed_comparison import chart_pair_points, hall_result_speed, speed_label, speed_palette
 from prod_recipes import production_config
 from prod_report import save_json, write_force_alignment, force_alignment_caption
 from prod_workflow import force_result, spatial_hall_result, unaligned_hall_result
@@ -171,7 +172,11 @@ class ManualForceAlignmentPanel:
         if not target or target != self._displayed_time_report:
             self._sync_manual_force_controls()
             return
-        self.open_report(anchor='time-compensation')
+        try:
+            if not webbrowser.open(target[0].as_uri()+'#time-compensation'):
+                self.notify('无法打开力对齐与霍尔报告，请检查默认浏览器。')
+        except OSError as exc:
+            self.notify(str(exc))
 
     def _clear_manual_force_alignment(self):
         self._manual_force_result = None
@@ -280,7 +285,7 @@ class ManualForceAlignmentPanel:
 
     def _draw_hall_force_result(self, result):
         force = result.get('force') or {}
-        pairs = [p for p in force.get('pairs', []) if p.get('status') == '已配对']
+        segments = display_force_segments(force)
         status = (force.get('alignment') or {}).get('status')
         aligned = status in ('applied', 'no_shift', 'measured_position')
         curve_label = {'applied': '（对齐后）', 'no_shift': '（对齐后）',
@@ -309,11 +314,10 @@ class ManualForceAlignmentPanel:
         curves = []
         for prefix, label, dash in (('forward', '去程力', None), ('return', '回程力', (6, 3))):
             points = []
-            for p in (force.get('pairs', []) if not aligned else pairs):
+            for p in (() if aligned or raw_rows else force.get('pairs', [])):
                 try:
-                    x = float(p['target_stroke_mm'] if aligned else p.get(prefix+'_raw_position_mm',
-                              p.get(prefix+'_position_mm', p['target_stroke_mm'])))
-                    y = float(p[prefix+'_force_N'] if aligned else p.get(prefix+'_raw_force_N', p[prefix+'_force_N']))
+                    x = float(p.get(prefix+'_raw_position_mm', p.get(prefix+'_position_mm', p['target_stroke_mm'])))
+                    y = float(p.get(prefix+'_raw_force_N', p[prefix+'_force_N']))
                     if math.isfinite(x) and math.isfinite(y):
                         points.append((x, y))
                 except (KeyError, ValueError, TypeError):
@@ -332,10 +336,11 @@ class ManualForceAlignmentPanel:
                         continue
             curves.append(dict(name=label+curve_label+' · '+speed_text,
                                color=palette.contrast, dash=dash,
-                               points=sorted(points), width=1, radius=2, actual_speed_mm_s=speed['actual_mm_s']))
+                               points=chart_pair_points(segments, prefix+'_force_N') if aligned else sorted(points),
+                               width=1, radius=2, actual_speed_mm_s=speed['actual_mm_s']))
         comparison = self._force_speed_result_series() if aligned and self._manual_force_result is None else []
         curves += comparison or [dict(name=label+' · '+speed_text, color=palette.force, dash=dash, actual_speed_mm_s=speed['actual_mm_s'],
-            points=[(p['target_stroke_mm'], p[key]) for p in pairs])
+            points=chart_pair_points(segments, key))
             for key, label, dash in (('cogging_force_N', '齿槽力', None),
                                      ('friction_force_N', '摩擦力', (6, 3)))]
         title = '齿槽力与摩擦力 · '+('去回程各平移 50% 后的位置配对' if aligned else '原始位置计算')

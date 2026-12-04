@@ -65,6 +65,8 @@ def resume_source(root):
 
 
 class PassJob:
+    fixed_hall_speed = True
+
     def __init__(self, job, index, folder):
         self.engine, self.task, self.folder = job.engine, job.task, folder
         self.speed = SPEEDS[index]

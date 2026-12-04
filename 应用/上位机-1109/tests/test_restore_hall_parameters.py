@@ -83,6 +83,54 @@ class StrokeHistoryTests(unittest.TestCase):
                     self.assertIsNone(load_stroke_parameters(root, identity, False))
 
 
+class WorkpieceZeroAfterAdcTests(unittest.TestCase):
+    def test_realigns_physical_origin_once_before_capture(self):
+        from prod_hall_setup import align_workpiece_zero_after_adc
+
+        engine = Mock()
+        engine.bench.reference_mm, engine.bench.axis_sign = 98.2, -1
+        job = Mock(resume=False, recipe={'settings': {'current_zero_limit_A': .05}})
+        pending = dict(adc_rebase_at_mm=-2.1, zero_rad=.72)
+        engine.can.recalculate_position_zero.return_value = dict(zero_rad=.21, datum=1, verified=True)
+        check = Mock()
+        with patch('bench_travel.stable_scale', side_effect=[Mock(value=-2.1), Mock(value=-.002), Mock(value=-.002)]):
+            updated = align_workpiece_zero_after_adc(engine, job, pending, check)
+            self.assertIs(align_workpiece_zero_after_adc(engine, job, updated, check), updated)
+        engine._move.assert_called_once_with(job, 0., label='霍尔零角同步定位', check_can=check)
+        engine.can.recalculate_position_zero.assert_called_once_with(tolerance=.1, limit_A=.05)
+        self.assertIs(engine.bench.position_datum, updated)
+        self.assertNotIn('adc_rebase_at_mm', updated)
+        job.emit.assert_called_once_with('position_datum', updated)
+
+    def test_rebases_without_extra_motion_within_zero_tolerance(self):
+        from prod_hall_setup import align_workpiece_zero_after_adc
+
+        for offset in (.041, .046, -.100, .100000000001):
+            with self.subTest(offset=offset):
+                engine, job = Mock(), Mock(resume=False, recipe={'settings': {'current_zero_limit_A': .05}})
+                engine.can.recalculate_position_zero.return_value = dict(zero_rad=.21, verified=True)
+                with patch('bench_travel.stable_scale', return_value=Mock(value=offset)):
+                    proof = align_workpiece_zero_after_adc(engine, job, dict(adc_rebase_at_mm=-2), Mock())
+                engine._move.assert_not_called()
+                engine.can.recalculate_position_zero.assert_called_once_with(tolerance=.1, limit_A=.05)
+                self.assertNotIn('adc_rebase_at_mm', proof)
+
+    def test_rejects_resume_or_bad_arrival_before_writing(self):
+        from prod_hall_setup import align_workpiece_zero_after_adc
+
+        engine = Mock()
+        job = Mock(resume=True)
+        pending = dict(adc_rebase_at_mm=1.3)
+        with self.assertRaisesRegex(ValueError, '断点'):
+            align_workpiece_zero_after_adc(engine, job, pending, Mock())
+        engine._move.assert_not_called()
+        job.resume = False
+        with patch('bench_travel.stable_scale', return_value=Mock(value=.101)), self.assertRaisesRegex(ValueError,'零点'):
+            align_workpiece_zero_after_adc(engine, job, pending, Mock())
+        engine.can.recalculate_position_zero.assert_not_called()
+        job.emit.assert_not_called()
+
+
 class RestoreHallParametersUITests(unittest.TestCase):
     def setUp(self):
         self.fixture = ui_fixture.SequencePowerConsentTests()
@@ -210,14 +258,16 @@ class RestoreHallParametersUITests(unittest.TestCase):
 
             for entry in (app.hall_setup_save_button.invoke, app._sequence_prepare_hall_flash):
                 for before, after in ((0., 0.), (.038, .038), (.0501, .0501),
-                                      (-.0501, -.0501), (-2., -2.), (0., .08)):
+                                      (-.0501, -.0501), (.1, .1), (-.1, -.1), (.101, .101), (-2., -2.)):
                     with self.subTest(entry=entry.__name__, before=before, after=after):
-                        run_flash(entry, [Mock(value=before), Mock(value=after)])
-                        self.assertEqual(scale.call_args_list, [call(bench.service), call(bench.service)])
+                        run_flash(entry, [Mock(value=before), Mock(value=after), Mock(value=after)])
+                        self.assertEqual(scale.call_args_list, [call(bench.service)]*3)
                         can.save_hall_parameters.assert_called_once_with(VALUES, cancel=app.hall_setup_cancel)
-                        can.recalculate_position_zero.assert_called_once_with()
-                        self.assertEqual(bench.position_datum,
-                                         dict(proof, reference_mm=bench.reference_mm, axis_sign=1))
+                        can.recalculate_position_zero.assert_called_once_with(tolerance=.1)
+                        expected = dict(proof, reference_mm=bench.reference_mm, axis_sign=1, adc_rebase_at_mm=after)
+                        for k, v in expected.items():
+                            self.assertEqual(bench.position_datum[k], v)
+                        self.assertEqual(app.zero_flash_receipt is not None, abs(after) <= .1)
                         self.assertTrue(app.hall_flash_success.get())
 
                 with self.subTest(entry=entry.__name__, failure='before write'):

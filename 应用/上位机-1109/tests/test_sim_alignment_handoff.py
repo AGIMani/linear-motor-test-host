@@ -112,8 +112,15 @@ class SimulatedOriginTests(unittest.TestCase):
 
 
 class SimulatedHallIntegrationTests(unittest.TestCase):
+    def test_automatic_hall_baseline_handoff_completes_compensated_vector_job(self):
+        self.check_handoff(pause=False)
+
+    def test_continue_button_recovers_stationary_offset_and_writes_new_report(self):
+        self.check_handoff(pause=True)
+
+    @patch('prod_phase_hall.SimPhaseHallJob._wait_before_position_measurement')
     @patch('prod_vector_scan._wait_simulated_angle')
-    def test_automatic_hall_baseline_handoff_completes_compensated_vector_job(self, wait_between_angles):
+    def check_handoff(self,wait_between_angles,_wait_phase_pos,*,pause):
         from prod_app import ProductionApp
         with tempfile.TemporaryDirectory() as directory:
             app=ProductionApp(config=copy.deepcopy(load_config()[0]),simulate=True,results=Path(directory))
@@ -126,6 +133,7 @@ class SimulatedHallIntegrationTests(unittest.TestCase):
             try:
                 cancel_timers()
                 app.serial.set('SIM-HANDOFF-REGRESSION')
+                app.travel.set('-19')
                 self.assertEqual(float(app.dynamic_speed_var.get()), 1.)
                 app.dynamic_speed_var.set('2')
                 self.assertTrue(app.apply_dynamic_speed())
@@ -145,31 +153,95 @@ class SimulatedHallIntegrationTests(unittest.TestCase):
                 self.assertEqual(app.sequence.current,'hall',app.sequence_status.get())
                 self.assertTrue(app.sequence_power.get())
                 self.assertTrue(app.workpiece_ready.get())
+                from prod_fixed_angle import AnglePaused
+                from prod_kb_sweep import _sim_eval_b as real_sim_eval_b
+                from contextlib import nullcontext
                 workers={}
-                with patch('prod_sequence_ui.messagebox.showerror') as error, \
+                paused,continued,visits=False,False,[]
+                def interrupt_once(rec,cfg_b,grid,k_ruler,true_b,b_deg,*,stage,trial_order):
+                    nonlocal paused
+                    if len(visits)==2 and not paused:
+                        paused=True
+                        raise AnglePaused('测试测点待复测，点击“继续”')
+                    visits.append(round(float(b_deg),4))
+                    return real_sim_eval_b(rec,cfg_b,grid,k_ruler,true_b,b_deg,stage=stage,trial_order=trial_order)
+                hook = patch('prod_kb_sweep._sim_eval_b',interrupt_once) if pause else nullcontext()
+                with hook, patch('prod_sequence_ui.messagebox.showerror') as error, \
                      patch('prod_sequence_ui.messagebox.showwarning') as warning:
-                    deadline=time.monotonic()+50.
-                    while time.monotonic()<deadline and app.sequence.current in ('elec_alignment','hall'):
+                    deadline=time.monotonic()+60.
+                    while time.monotonic()<deadline and app.sequence.current in ORDER:
                         if app.sequence.phase=='waiting':app._sequence_tick()
                         if app.job is not None:
                             workers[app.job.task]=app.job
                             worker=app.job
+                        if app.phase_job is not None:
+                            workers['phase_hall']=app.phase_job
                         app._poll_impl()
                         cancel_timers()
+                        if pause and paused and not continued and app.sequence.phase=='cancelled':
+                            self.assertEqual(workers['elec_alignment'].state,'stopped')
+                            self.assertTrue(workers['elec_alignment'].checkpoint_pause)
+                            button=app.sequence_continue_buttons['elec_alignment']
+                            self.assertEqual(str(button['state']),'normal')
+                            continued=True
+                            button.invoke()
                         if app.sequence.phase in ('error','cancelled'):break
                         time.sleep(.005)
-                    self.assertEqual(list(workers), ['hall', 'elec_alignment'], app.sequence_status.get())
+                    self.assertEqual(tuple(workers), ('hall', 'phase_hall', 'elec_alignment', 'thrust_scan'), app.sequence_status.get())
+                    self.assertEqual(workers['thrust_scan'].result['complete_scans'], list(range(1, 9)))
                     self.assertEqual(workers['elec_alignment'].result['force_compensation']['state'], 'applied')
                     self.assertEqual(workers['elec_alignment'].state,'completed',workers['elec_alignment'].error)
-                    self.assertEqual(workers['elec_alignment'].result['calibration_schema'],'force_peak_vector_v1')
-                    self.assertEqual(len(workers['elec_alignment'].result['thrust_points']),8)
-                    self.assertEqual([c.args[:3] for c in wait_between_angles.call_args_list],
-                                     [(5., angle, angle+45) for angle in range(0, 315, 45)])
+                    elec_res = workers['elec_alignment'].result
+                    self.assertEqual(elec_res['calibration_schema'],'kb_b_sweep_v1')
+                    self.assertTrue(elec_res['measurement_complete'])
+                    self.assertLess(elec_res['best_net_force_N'], 0.0)
+                    self.assertEqual(elec_res['actual_speed_mm_s'], 3.)
+                    self.assertEqual(elec_res['scan_config']['speed_mm_s'], 3.)
+                    from prod_timing import clock_text
+                    for task in ORDER:
+                        record = app.session.data['measurements'][task]
+                        self.assertGreater(record['elapsed_s'], 0.)
+                        self.assertEqual(app.sequence_timers[task].get(), clock_text(record['elapsed_s']))
+                    self.assertTrue(all(app.flash_verify_state[key][0] == 'done' for key in ('lut', 'comp', 'kb')))
+                    self.assertGreater(elec_res['best_kt_N_per_A'], 0.)
+                    self.assertEqual(list(dict.fromkeys(row['stage'] for row in elec_res['scan'])), ['coarse', 'medium', 'fine'])
+                    self.assertEqual(len(elec_res['scan']), elec_res['scan_config']['planned_points'])
+                    angle_dir = app.session.folder / '电角度标定'
+                    self.assertTrue((angle_dir/'B扫参曲线.png').is_file())
+                    self.assertTrue((angle_dir/'B扫参汇总.csv').is_file())
+                    receipt = json.loads((angle_dir/'电角度KB写板回读.json').read_text(encoding='utf-8-sig'))
+                    self.assertEqual(receipt, elec_res['kb_flash_receipt'])
+                    self.assertTrue(receipt['verified'])
+                    self.assertEqual(receipt['from_flash'], 1)
+                    self.assertEqual((receipt['k_rad_per_mm'], receipt['b_rad']),
+                                     (elec_res['best_k_board'], elec_res['best_b_board']))
+                    verification = json.loads((app.session.folder/'重要数据汇总/参数下发Flash校验.json').read_text(encoding='utf-8-sig'))
+                    group9 = verification['elec_kb_group9']
+                    self.assertTrue(group9['verified'])
+                    self.assertTrue(group9['reused'])
+                    self.assertEqual(group9['from_flash'], 1)
+                    self.assertAlmostEqual(group9['k_rad_per_mm'], elec_res['best_k_board'], places=5)
+                    self.assertAlmostEqual(group9['b_rad'], elec_res['best_b_board'], places=5)
+                    if pause:
+                        self.assertTrue(continued)
+                        self.assertEqual(len(visits),len(set(visits)))
+                        self.assertEqual(app.session.data['measurements']['elec_alignment']['attempts'],2)
+                        self.assertTrue((angle_dir/'B扫参断点.json').is_file())
+                    html = app.session.report_path().read_text('utf8')
+                    self.assertIn('去回程平均净推力 (N)', html)
+                    self.assertIn('板端斜率 K_board', html)
+                    self.assertIn('等效推力系数', html)
+                    self.assertIn('板端 Flash 参数下发与回读校验汇总', html)
+                    self.assertIn('电角度标定（Kx+B 往返扫参', html)
+                    self.assertGreater(len(app.views['elec_alignment']['vector_table'].get_children()), 1)
                     self.assertIsNotNone(worker,app.sequence_status.get())
                     if worker is not None:worker.join(2.)
                     self.assertEqual(worker.state,'completed',worker.error)
                     self.assertEqual(app.sequence.states['hall'],'done',app.sequence_status.get())
-                    self.assertEqual(app.sequence.current,'phase_hall')
+                    self.assertEqual(app.sequence.states['phase_hall'],'done',app.sequence_status.get())
+                    self.assertEqual(app.sequence.states['elec_alignment'],'done',app.sequence_status.get())
+                    self.assertEqual(app.sequence.phase,'completed')
+                    self.assertIsNone(app.sequence.current)
                     self.assertEqual(app.session.data['measurements']['hall']['state'],'completed')
                     error.assert_not_called();warning.assert_not_called()
                 result_path=app.session.folder/'位置补偿表数据/结果.json'

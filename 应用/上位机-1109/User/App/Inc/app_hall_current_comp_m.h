@@ -5,7 +5,7 @@
  * Source: tools/reports/medium_motor1_9point_20261027/analysis.json
  * Seven measured levels plus two redundant half-current interpolations.
  * Increase-only fit, per-position/phase zero baseline, no cross terms.
- * A=DRV1 -> Sin, B=DRV2 -> Cos. Opposite response sign to large.
+ * Bench A=DRV2 -> Cos, B=DRV1 -> Sin. Opposite response sign to large.
  * Hardware, simultaneous-current and dynamic performance unverified.
  */
 static inline float APP_HallCurrentComp_M_CosDelta(float currentA)

@@ -85,6 +85,7 @@ class ForceResumeUITests(unittest.TestCase):
                     self.assertIsNotNone(worker[0],app.sequence_status.get())
                     self.assertEqual(worker[0].state,'stopped',worker[0].error)
                     folder = worker[0].folder
+                    first_elapsed = app.session.data['measurements']['hall']['elapsed_s']
                     raw = folder/'原始数据'
                     self.assertEqual(len(read_csv(raw/'force_points.csv')),7)
                     before = (raw/'force_points.csv').read_bytes()
@@ -111,7 +112,11 @@ class ForceResumeUITests(unittest.TestCase):
                 saved_points = (raw/'force_points.csv').read_bytes()
                 app.engine.reset_force_zero()
                 app.load_workpiece(app.session.folder)
-                reopened = app.session.data['measurements']['hall']['result']
+                record = app.session.data['measurements']['hall']
+                from prod_timing import clock_text
+                self.assertGreater(record['elapsed_s'], first_elapsed)
+                self.assertEqual(app.sequence_timers['hall'].get(), clock_text(record['elapsed_s']))
+                reopened = record['result']
                 self.assertEqual(reopened['force_zero'], result['force_zero'])
                 self.assertEqual(reopened['force']['pairs'], result['force']['pairs'])
                 self.assertEqual(app.engine.force_zero_offset_N, 0.)

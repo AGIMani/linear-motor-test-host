@@ -360,6 +360,7 @@ class PhaseHallJob(threading.Thread):
         self.emit("phase_point", row)
 
     def run(self):  # type: ignore[override]
+        self.measurement_started = time.monotonic()
         # The method name is required by threading.Thread; the actual run
         # object is stored as ``active_run`` below to avoid ambiguity.
         self.state = "running"
@@ -463,6 +464,7 @@ class PhaseHallJob(threading.Thread):
                 self.error = (self.error + "；" if self.error else "") + "电流回读清理失败：" + str(exc)
                 self.emit("phase_status", "采集已完成，正在清理电流回读通道…")
             finally:
+                self.measurement_finished = time.monotonic()
                 self.emit("phase_finished", self)
 
 
@@ -536,7 +538,7 @@ class SimPhaseHallJob(threading.Thread):
         measured = point['measured_A']
         position_scale = 1.0 + 0.015 * float(position)
         phase_gain = (7.0 if phase == 'A' else -5.0) * position_scale
-        return dict(point, step=step, phase=phase, ccr_confirmed=True, phase_a_driver='DRV1',
+        return dict(point, step=step, phase=phase, ccr_confirmed=True,
                     ccr_pa0=registers[0], ccr_pa1=registers[1],
                     ccr_pa25=registers[2], ccr_pa22=registers[3],
                     current_std_A=.003,
@@ -557,6 +559,7 @@ class SimPhaseHallJob(threading.Thread):
                     scale_reference_mm=0., coordinate_sign=1, motor_present=True)
 
     def run(self):  # type: ignore[override]
+        self.measurement_started = time.monotonic()
         from bench_phase_hall_fit import fit_rows, export_fits
         from bench_phase_hall_plot import export_plots
         rows = self.checkpoint.rows if self.checkpoint else []
@@ -606,7 +609,7 @@ class SimPhaseHallJob(threading.Thread):
                             phase_gain = (7.0 if phase == "A" else -5.0) * position_scale
                             sin = 2048.0 + position * 2.0 + (phase_gain if phase == "A" else phase_gain * .2) * measured
                             cos = 2048.0 - position * 1.5 + (phase_gain * .2 if phase == "A" else phase_gain) * measured
-                            row = dict(step=len(rows) + 1, phase=phase, leg=leg, phase_a_driver='DRV1',
+                            row = dict(step=len(rows) + 1, phase=phase, leg=leg,
                                        target_A=current, target_ccr=0, ccr_confirmed=True,
                                        measured_A=measured, current_std_A=.003,
                                        hall_sin=sin, hall_cos=cos,
@@ -668,5 +671,6 @@ class SimPhaseHallJob(threading.Thread):
                 if self.result is not None:
                     self.result.update(state=self.state, error=self.error, quality_valid=False)
             finally:
+                self.measurement_finished = time.monotonic()
                 self.emit("phase_finished", self)
 

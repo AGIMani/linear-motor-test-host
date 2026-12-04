@@ -8,8 +8,9 @@ from pathlib import Path
 import threading
 import time
 
+from prod_motion_origin import within_zero_tolerance
 from prod_analysis import roundtrip_pairs, pair_summary, fit_thrust, write_csv, PAIR_FIELDS, STATUS_OUTSIDE_COMMON
-from prod_calibration import analyze_capture
+from prod_calibration import analyze_capture, medium_hall_return_note
 from prod_hall_preview import preview_point, restore_preview
 from prod_recipes import TASKS, validate_task
 from prod_vector_scan import simulated_passive_force
@@ -25,14 +26,23 @@ class ForceZeroMismatch(ValueError):
     retryable = False
 
 
-def validate_force_zero_resume(folder, current):
+def validate_force_zero_resume(folder, current, *, task=None):
     """Legacy captures used offset 0; never join different force frames."""
-    saved = json.loads((Path(folder)/'测试配置.json').read_text(encoding='utf-8-sig'))
+    folder = Path(folder)
+    setup = folder/'测试配置.json'
+    if not setup.is_file():
+        if task == 'thrust_scan':
+            from prod_vector_resume import ATTEMPTS, RAW
+            if not (folder/RAW).exists() and not any((folder/ATTEMPTS).glob('[0-9]*')):
+                return False  # Stopped before the worker created its first capture.
+        raise ForceZeroMismatch('缺少原测量的测试配置，无法核对断点的力置零基准')
+    saved = json.loads(setup.read_text(encoding='utf-8-sig'))
     previous = saved.get('force_zero', {}).get('offset_N', 0.0)
     offset = current['offset_N']
     if (not isinstance(previous, (int, float)) or not math.isfinite(previous)
             or not math.isfinite(offset) or previous != offset):
         raise ForceZeroMismatch('力置零基准与上次记录不一致，不能混合断点数据；请重新开始本项测量，已有记录保留')
+    return True
 
 
 def uses_position_table(job):
@@ -48,21 +58,20 @@ def uses_position_table(job):
     return False
 
 
-def has_resume_setup(task, folder):
-    # A stop before the vector worker's first instruction leaves an empty task directory.
-    folder = Path(folder)
-    return (task != 'elec_alignment' or (folder/'测试配置.json').exists()
-            or (folder/'自动往返原始数据').exists())
-
-
 class TestJob(threading.Thread):
-    def __init__(self, engine, task, recipe, folder, emit, resume=False, *, speed_sweep=False, vector_config=None):
+    def __init__(self, engine, task, recipe, folder, emit, resume=False, *, speed_sweep=False, vector_config=None, angle_checkpoint=None, fixed_hall_speed=False, current_only=False):
         super().__init__(daemon=True, name='production-'+task)
         validate_task(recipe, task)
         self.engine, self.task = engine, task
         self.recipe, self.folder = copy.deepcopy(recipe), Path(folder)
         self.emit = emit
         self.resume = resume
+        self.current_only = current_only
+        if current_only and task != 'thrust_scan':
+            raise ValueError('仅推力系数测量支持按原位置补测力和电流')
+        self.fixed_hall_speed = fixed_hall_speed
+        self.angle_checkpoint = angle_checkpoint
+        self.checkpoint_pause = False
         self.vector_config = copy.deepcopy(vector_config)
         self.speed_sweep = speed_sweep and task == 'hall'
         self.cancel = threading.Event()
@@ -70,7 +79,7 @@ class TestJob(threading.Thread):
         self.active_run = None
         self.stop_worker = None
         self.stop_errors = []
-        self.retryable = task not in ('hall', 'elec_alignment')
+        self.retryable = task not in ('hall', 'elec_alignment', 'thrust_scan')
 
     def log(self, message):
         self.emit('log', str(message))
@@ -84,8 +93,8 @@ class TestJob(threading.Thread):
 
     def request_stop(self):
         self.cancel.set()
-        if self.task == 'elec_alignment':
-            # The capture owner stops the stepper, verifies PWM shutdown and releases CAN.
+        if self.task in ('elec_alignment', 'thrust_scan'):
+            # The capture owner stops the stepper, verifies PWM/Iq shutdown and releases CAN.
             return
         if self.stop_worker is None:
             self.stop_worker = threading.Thread(target=self._stop_hardware, daemon=True, name='production-stop')
@@ -98,28 +107,148 @@ class TestJob(threading.Thread):
             self.stop_errors.append(str(exc))
             self.log('停止请求异常：'+str(exc))
 
+    def _thrust_scan(self):
+        from prod_vector_scan import THRUST_ANGLES, capture_vectors, vector_scan_config
+        from prod_thrust_scan import analyze_thrust_scan, save_thrust_analysis
+
+        cfg = self.vector_config or vector_scan_config(self.recipe, self.engine.config['bench'], task=self.task)
+        if tuple(cfg.get('angles_deg') or ()) != THRUST_ANGLES:
+            raise ValueError('推力系数测量须依次使用 0°、30°、60°、90°')
+        cfg = dict(cfg, experiment=self.task, motor_profile=self.recipe['profile'])
+        raw = self.folder/'自动往返原始数据'
+        from prod_vector_compensation import read_vector_capture
+
+        def capture(parameters, destination, reference_rows=()):
+            return capture_vectors(getattr(self.engine, 'bench', None), getattr(self.engine, 'can', None),
+                parameters, destination, self.cancel, simulate=self.engine.simulated,
+                simulated_origin=getattr(self.engine, 'origin_context', None), on_status=self.status,
+                on_point=lambda row: self.emit('point', dict(task=self.task, row=row)), retest_rows=reference_rows)
+
+        def origin():
+            if self.engine.simulated:
+                return tuple(getattr(self.engine, 'origin_context', None) or (0., 1))
+            return self.engine.bench.reference_mm, self.engine.bench.axis_sign
+
+        def analyze(rows, config, completed):
+            self.check()
+            config = dict(config, experiment=self.task, motor_profile=self.recipe['profile'])
+            result, pairs = analyze_thrust_scan(rows, config, completed)
+            result.update(raw_folder=raw.name, simulated=self.engine.simulated, scan_config=config)
+            self.result = result
+            return result, pairs
+
+        if self.current_only:
+            rows, config, completed = read_vector_capture(self.folder, thrust_scan=True, effective=False)
+        elif self.resume:
+            from prod_vector_resume import resume_vector_capture
+            rows, completed, config = resume_vector_capture(self.folder, cfg, origin(), self.engine.simulated,
+                capture, self.status, on_retained=lambda rows: self.emit('vector_resume_points', dict(task=self.task, rows=rows)))
+        else:
+            rows, completed, config = capture(cfg, raw)
+        self.status('正在配对同位置去回程实测力并核对缺失的力和电流…')
+        result, pairs = analyze(rows, config, completed)
+        wanted = sorted(set(result['force_retest_angles']) |
+                        {p['command_deg'] for p in result['current_retest']['points'] if p['status'] == '待补测'})
+        if self.current_only or wanted:
+            if self.current_only or self.resume:
+                from prod_vector_resume import thrust_continuation_config
+                cfg = thrust_continuation_config(cfg, config)
+            validate_force_zero_resume(self.folder, self.engine.force_zero_metadata(), task=self.task)
+            if any(config.get(k) != cfg.get(k) for k in ('angles_deg', 'node', 'pwm', 'speed_mm_s', 'start_mm', 'end_mm')):
+                raise ValueError('补测角度、节点、PWM、速度或行程与原测量不一致')
+            if origin() != (config['scale_zero_absolute_mm'], config['scale_coordinate_sign']):
+                raise ValueError('往返补测须使用原测量磁栅零点及方向')
+        if wanted:
+            from datetime import datetime
+            from bench_current_retest import attempt
+            result.update(measurement_complete=False, quality_valid=False)
+            save_json(self.folder/'结果.json', result)
+            self.check()
+            self.status(f"以 {cfg['speed_mm_s']:g} mm/s 自动补测缺失力或电流："+'、'.join(f'{angle:g}°' for angle in wanted))
+            supplement = dict(cfg, retest_angles=wanted, current_attempt_base=1+max((attempt(r) for r in rows), default=0))
+            capture(supplement, raw/('电流补测_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f')), rows)
+            self.check()
+            rows, config, completed = read_vector_capture(self.folder, thrust_scan=True, effective=False)
+            result, pairs = analyze(rows, config, completed)
+        if result['force_retest_angles'] or result['current_retest']['pending']:
+            angles = '、'.join(f'{a:g}°' for a in result['force_retest_angles'])
+            issues = ([angles+' 往返数据仍缺失'] if angles else [])
+            if result['current_retest']['pending']:
+                issues.append(f"{result['current_retest']['pending']} 个原测位置仍缺电流")
+            result.update(measurement_complete=False, quality_valid=False,
+                          error='自动补测后'+'，'.join(issues)+'。已保留测点，可点击本项“继续”再次补测。')
+        save_thrust_analysis(self.folder, result, pairs)
+        if not result['measurement_complete']:
+            save_json(self.folder/'结果.json', result)
+            raise ValueError(result['error'])
+        return result
+
     def _vector_scan(self):
+        cfg_in = self.vector_config or {}
+        if not cfg_in or cfg_in.get('calibration_schema') == 'kb_b_sweep_v1' or 'angles_deg' in cfg_in:
+            from prod_kb_sweep import kb_sweep_config, resume_sweep_options, run_kb_b_sweep
+            cfg = (cfg_in if 'angles_deg' in cfg_in
+                   else kb_sweep_config(self.recipe, self.engine.config['bench'],
+                                        thrust_cfg=self.engine.config.get('thrust_test'),
+                                        **(resume_sweep_options(self.folder) if self.resume else {})))
+            result = run_kb_b_sweep(
+                getattr(self.engine, 'bench', None),
+                getattr(self.engine, 'can', None),
+                self.recipe,
+                cfg,
+                self.folder,
+                self.cancel,
+                resume=self.resume,
+                simulate=self.engine.simulated,
+                simulated_origin=getattr(self.engine, 'origin_context', None),
+                on_status=self.status,
+                on_point=lambda row: self.emit('point', dict(task=self.task, row=row)),
+                on_curve=lambda curve: self.emit('kb_curve', curve),
+            )
+            if self.engine.simulated:
+                receipt = result['kb_flash_receipt']
+                node = self.recipe['motor_id']
+                self.engine.simulated_flash['group9_kb', node] = receipt
+                self.engine.simulated_flash['group11_lut', node] = receipt.get('elec_lut') or {'enabled': False}
+            self.check()
+            self.result = result
+            return result
         from collections import defaultdict
         from prod_vector_scan import capture_vectors, vector_scan_config
-        from prod_vector_analysis import analyze_vector_scan, save_vector_analysis
-        from prod_vector_resume import completed_angles
+        from prod_vector_analysis import ANGLES, LEGS, analyze_vector_scan, save_vector_analysis
         from prod_vector_reprocess import pending_vector_result
         cfg = self.vector_config or vector_scan_config(self.recipe, self.engine.config['bench'])
+        from prod_fixed_angle import apply_fit, read_fit
+        if 'fixed_angle' not in cfg:
+            raise ValueError('本工件尚未选定用于电角度标定的霍尔位置补偿表')
         raw = self.folder / '自动往返原始数据'
+        checkpoint = self.angle_checkpoint
+        if self.resume:
+            from prod_angle_resume import begin_attempt, inspect_checkpoint
+            origin = ((getattr(self.engine, 'origin_context', None) or (0.,1)) if self.engine.simulated
+                      else (self.engine.bench.reference_mm,self.engine.bench.axis_sign))
+            checkpoint = checkpoint or inspect_checkpoint(self.folder,cfg,origin,self.engine.simulated)
+            self.status(checkpoint.describe(cfg))
+            raw = begin_attempt(self.folder,checkpoint,cfg,origin,self.engine.simulated)
         rows, completed, config = capture_vectors(getattr(self.engine, 'bench', None),
             getattr(self.engine, 'can', None), cfg, raw, self.cancel,
             simulate=self.engine.simulated, simulated_origin=getattr(self.engine, 'origin_context', None),
-            resume=self.resume, on_status=self.status,
+            on_status=self.status, checkpoint=checkpoint,
             on_point=lambda row: self.emit('point', dict(task=self.task, row=row)))
         self.check()
         self.status('正在校验八矢量往返采样并准备齿槽力和摩擦力校正…')
         result = analyze_vector_scan(rows, config, completed)
-        usable = completed_angles(rows, completed, config)
-        missing = [angle for i, angle in enumerate(config['angles_deg']) if i not in usable]
-        result['measurement_complete'] = not missing
-        result = pending_vector_result(result)
+        qualified = defaultdict(set)
+        for row in rows:
+            if (row.get('scan_id') in completed and row.get('kind') == 'excited'
+                    and row.get('valid') is True and row.get('cruise') is True
+                    and row.get('current_A', 0.) >= config['min_current_A']):
+                qualified[row['command_deg'], row['leg']].add(row['absolute_position_mm'])
+        result['measurement_complete'] = (set(completed) == set(range(1, 17)) and all(
+            len(qualified[angle, leg]) >= 7 for angle in ANGLES for leg in LEGS))
+        result = apply_fit(pending_vector_result(result), read_fit(raw, config))
         self.result = result
-        result['raw_folder'] = raw.name
+        result['raw_folder'] = raw.relative_to(self.folder).as_posix()
         result['simulated'] = self.engine.simulated
         result['scan_config'] = config
         by_leg = defaultdict(list)
@@ -130,19 +259,36 @@ class TestJob(threading.Thread):
             {key: row.get(key) for key in ('command_deg', 'leg', 'position_mm', 'net_force_N')}
             for leg in by_leg.values() for row in leg[::max(1, (len(leg)+95)//96)]]
         save_vector_analysis(self.folder, result, simulated=self.engine.simulated, rows=rows)
+        if not result['fit']['valid']:
+            save_json(self.folder/'结果.json', result)
+            raise ValueError(result['fit']['reason'])
         if not result.get('measurement_complete'):
             save_json(self.folder/'结果.json', result)
-            raise ValueError(f'八矢量往返采样不完整，点击“继续”从 {missing[0]:g}° 重测。每程需至少七个有效匀速位置')
+            raise ValueError('八矢量往返采样不完整，每个角度去、回程均需至少七个有效匀速位置')
         return result
 
     def run(self):
+        self.measurement_started = time.monotonic()
         self.state = 'running'
         try:
             self.check()
             force_zero = self.engine.force_zero_metadata()
-            reuse_setup = self.resume and has_resume_setup(self.task, self.folder)
+            reuse_setup = self.resume or self.current_only
             if reuse_setup:
-                validate_force_zero_resume(self.folder, force_zero)
+                if self.task == 'thrust_scan':
+                    result_file = self.folder/'结果.json'
+                    if self.current_only and result_file.is_file():
+                        self.result = json.loads(result_file.read_text(encoding='utf-8-sig'))
+                    reuse_setup = validate_force_zero_resume(self.folder, force_zero, task=self.task)
+                    if self.current_only and not reuse_setup:
+                        raise ForceZeroMismatch('缺少原推力测量的配置，无法按原测点补测')
+                else:
+                    empty_angle = (self.task == 'elec_alignment' and not (self.folder/'测试配置.json').exists()
+                                   and not (self.folder/'自动往返原始数据').exists()
+                                   and not (self.folder/'电角度续测.json').exists())
+                    reuse_setup = not empty_angle
+                    if reuse_setup:
+                        validate_force_zero_resume(self.folder, force_zero)
             export_recipe = self.recipe
             plan_settings = {}
             if self.speed_sweep:
@@ -154,6 +300,8 @@ class TestJob(threading.Thread):
                           simulated=self.engine.simulated,force_zero=force_zero,**plan_settings))
             if self.task == 'elec_alignment':
                 self.result = self._vector_scan()
+            elif self.task == 'thrust_scan':
+                self.result = self._thrust_scan()
             elif self.speed_sweep:
                 from prod_force_sweep import run_sweep
                 self.result = run_sweep(self)
@@ -162,7 +310,7 @@ class TestJob(threading.Thread):
             self.result['force_zero'] = force_zero
             self.check()
             self.status('正在保存曲线与结果…')
-            if self.task == 'elec_alignment':
+            if self.task in ('elec_alignment', 'thrust_scan'):
                 save_json(self.folder/'结果.json', self.result)
             else:
                 export_measurement(self.folder,self.task,self.result,export_recipe,self.engine.simulated)
@@ -174,6 +322,8 @@ class TestJob(threading.Thread):
                     raise ValueError('三档结果未完整保存：'+reason)
             self.state = 'completed'
         except (Cancelled, InterruptedError) as exc:
+            from prod_fixed_angle import AnglePaused
+            self.checkpoint_pause = isinstance(exc,AnglePaused)
             self.state, self.error = 'stopped', str(exc)
         except Exception as exc:
             self.state, self.error = 'failed', str(exc)
@@ -197,6 +347,7 @@ class TestJob(threading.Thread):
                           simulated=self.engine.simulated,raw_data_preserved=True,retryable=self.retryable))
             except Exception as exc:
                 self.state = 'failed';self.error += '；运行状态保存失败：'+str(exc)
+            self.measurement_finished = time.monotonic()
             self.emit('finished', self)
 
 
@@ -280,9 +431,13 @@ def unaligned_hall_result(result, folder=None):
     return _with_hall_force(result, previous, force, expected, rows)
 
 
-def spatial_hall_result(result, folder, *, recalculate=False):
+def spatial_hall_result(result, folder, *, recalculate=False, only_if_coverage_stale=False):
     """Use the completed capture's position-aligned force pairs for historical views."""
     from prod_force_alignment import ALGORITHM, ALIGNMENT_REVISION, MODE
+    reviewed = review_saved_hall_coverage(folder, result)
+    if only_if_coverage_stale and reviewed is result:
+        return result
+    result = reviewed
     previous = result.get('force') or {}
     if not previous:
         return result
@@ -305,7 +460,8 @@ def spatial_hall_result(result, folder, *, recalculate=False):
             and cached.get('input_sha256') == fingerprint):
         return result
     from prod_dynamic_sampling import read_analysis_force_rows
-    expected = previous.get('counts', {}).get('total')
+    expected = (previous.get('counts', {}).get('total')
+                or (result.get('sampling_coverage') or {}).get('planned_per_leg'))
     rows = read_analysis_force_rows(path)
     if not any(row.get('acquisition_mode') == MODE for row in rows):
         return result
@@ -319,12 +475,60 @@ _COVERAGE_WARNING = '采样数据不足：有效力值、去回配对及霍尔�
 
 def _show_sampling_coverage(result):
     warning = _COVERAGE_WARNING
-    result['summary'] = result['summary'].removeprefix(warning+'\n')
-    result['notes'] = [note for note in result['notes'] if note != warning]
+    result['summary'] = (result.get('summary') or '').removeprefix(warning+'\n')
+    result['notes'] = [note for note in (result.get('notes') or []) if note != warning]
     if not result['sampling_coverage']['sufficient']:
         result['quality_valid'] = False
         result['notes'].append(warning)
         result['summary'] = warning+'\n'+result['summary']
+
+
+def review_saved_hall_coverage(folder, result):
+    """Repair old summaries that counted continuous telemetry frames as Hall triggers."""
+    saved = result.get('sampling_coverage') or {}
+    force = result.get('force') or {}
+    mode = result.get('acquisition_mode') or force.get('acquisition_mode')
+    expected = saved.get('planned_per_leg')
+    if not isinstance(expected, int) or expected <= 0:
+        if saved or mode != 'continuous_position_trigger':
+            return result
+        planned_triggers = result.get('hall_planned_points')
+        expected = (planned_triggers // 2 if isinstance(planned_triggers, int) and planned_triggers % 2 == 0
+                    else (force.get('counts') or {}).get('total'))
+        if not isinstance(expected, int) or expected <= 0:
+            updated = dict(result, sampling_coverage={'sufficient': False})
+            _show_sampling_coverage(updated)
+            return updated
+    planned = expected * 2
+    cached = saved.get('hall_recorded')
+    count = result.get('hall_recorded_points')
+    if isinstance(cached, int) and 0 <= cached <= planned and count in (None, cached):
+        return result
+    raw = Path(folder)/'原始数据'
+    if not isinstance(count, int) or not 0 <= count <= planned:
+        import csv
+        try:
+            with (raw/'hall_step_points.csv').open(encoding='utf-8-sig', newline='') as handle:
+                ids = {int(row['point_index']) for row in csv.DictReader(handle)}
+            count = len(ids) if all(1 <= point <= planned for point in ids) else 0
+        except (OSError, ValueError, KeyError, csv.Error):
+            count = 0
+    updated = dict(result, hall_recorded_points=count)
+    from prod_dynamic_sampling import coverage, coverage_from_counts, read_analysis_force_rows
+    csv_path = raw/'force_points.csv'
+    if csv_path.is_file() and 'paired' in (force.get('counts') or {}):
+        updated['sampling_coverage'] = coverage(read_analysis_force_rows(csv_path), expected, force, updated)
+    else:
+        counts = saved.get('force_valid_per_leg') or {}
+        updated['sampling_coverage'] = coverage_from_counts(
+            {leg: counts.get(leg, 0) for leg in ('outbound', 'return')}, expected,
+            saved.get('valid_pairs', 0), max(1, saved.get('pair_denominator', expected)), count)
+    if saved.get('sufficient') is False and updated['sampling_coverage']['sufficient']:
+        updated['quality_valid'] = bool(result.get('hall_quality_valid') and force.get('quality_valid'))
+    else:
+        updated['quality_valid'] = bool(result.get('quality_valid'))
+    _show_sampling_coverage(updated)
+    return updated
 
 
 def _with_hall_force(result, previous, force, expected, rows):
@@ -367,12 +571,18 @@ def finish_result(task, result):
         if result.get('host_adc_path'):
             result['summary'] = (f"上位机双通道位置标定 · {len(result['host_adc_path']['position_mm'])} 个节点\n"
                                  + result['summary'] + '\n本次标定用于上位机测量和报告。板端使用独立的一维表协议。')
+        board_table = result.get('alignment_position_lut') or result.get('position_lut') or {}
+        if limited := board_table.get('alignment_range'):
+            start, end = limited['stroke_mm']
+            result['summary'] += f"\n板端组 10 使用回折前的 {board_table['count']} 点一维表，实验三有效行程 {start:g} 至 {end:g} mm。"
         if result.get('hall_partial_fit'):
             coverage = result.get('phase_coverage_cycles', {})
             result['summary'] += (
                 f"\n实际霍尔覆盖 去程 {coverage.get('outbound', 0):.3f} 周期、"
                 f"回程 {coverage.get('return', 0):.3f} 周期：已按有效测点完成局部拟合")
-        if not result['limits_configured']:
+        if note := medium_hall_return_note(result):
+            result['summary'] += '\n'+note
+        elif not result['limits_configured']:
             result['notes'].append('未配置产品误差公差；显示测量与验证结果，不判定产品合格')
         if result.get('skipped_count'):
             result['summary'] += f"\n已跳过 {result['skipped_count']} 个测点；曲线与拟合仅使用有效采样"
@@ -387,6 +597,12 @@ def refresh_hall_result(folder,result,settings):
     result=copy.deepcopy(spatial_hall_result(result, folder))
     try:
         fresh=finish_result('hall',analyze_capture(Path(folder)/'原始数据','hall',settings))
+        for key in ('position_lut', 'host_adc_path', 'alignment_position_lut', 'firmware_lut_metrics', 'rail_end_truncation',
+                    'validation_stroke_mm', 'coefficients', 'firmware_coefficients', 'board_coefficients',
+                    'board_firmware_coefficients', 'parameter_reference', 'board_replay_max_difference_mm',
+                    'metrics_absolute', 'phase_coverage_cycles', 'hall_partial_fit', 'fit_scope', 'hall_fit_error'):
+            if key not in fresh:
+                result.pop(key, None)
         result.update(fresh)
         result['hall_fitted']=True;result['hall_quality_valid']=fresh['quality_valid']
     except (OSError,ValueError,KeyError,TypeError) as exc:
@@ -589,6 +805,7 @@ class RealMeasurements:
         hall_history = getattr(self.can, 'passive_hall_history', self.can.hall_history)
         SourceHallPosition(profile, verify_board_angle=False).update(hall_history()[-1])
         cfg=self._config(recipe)
+        proof = None
         if uses_position_table(job):
             proof = getattr(self.bench, 'position_datum', None)
             info = self.can.position_info()
@@ -631,9 +848,18 @@ class RealMeasurements:
         save_json(job.folder/'采样能力检测.json', capacity)
         maximum = available_speed(asdict(self.bench.mechanics()),
                                   [asdict(e) for e in self.bench.service.endpoints], capacity)
-        require_speed(resolve_speed(cfg['speed_mm_s'], asdict(self.bench.mechanics())), maximum)
+        if job.fixed_hall_speed:
+            require_speed(resolve_speed(cfg['speed_mm_s'], asdict(self.bench.mechanics())), maximum)
+        if proof is not None and not within_zero_tolerance(proof.get('adc_rebase_at_mm', 0.)):
+            from prod_hall_setup import align_workpiece_zero_after_adc
+            proof = align_workpiece_zero_after_adc(self, job, proof, check)
+            info = self.can.position_info()
+            if info['datum'] != proof['datum'] or info['zero_rad'] != proof['zero_rad']:
+                raise ValueError('工件零点重算后，板端位置基准回读不一致')
+            cfg.update(position_datum=info['datum'], position_zero_rad=info['zero_rad'],
+                       board_hall_zero_angle_rad=info['zero_rad'])
         cfg['sampling_capacity'] = capacity
-        job.log(f'本轮采样速度上限 {maximum:g} mm/s；每 0.3 mm 采点，含一倍通信时间余量')
+        job.log(f"每 0.3 mm 采样的估算速度为 {maximum:g} mm/s，本轮运动指令为 {cfg['actual_speed_mm_s']:g} mm/s")
         from prod_dynamic_speed import position_timeout_s
         cfg['point_timeout_s'] = position_timeout_s(
             cfg['end_mm']-cfg['start_mm'], cfg['actual_speed_mm_s'], cfg['point_timeout_s'])
@@ -755,6 +981,7 @@ class SimMeasurements:
     simulated=True
     def __init__(self, config, delay=.001):
         self.config=config;self.delay=delay;self.position=0.
+        self.simulated_flash = {}
         self.reset_force_zero()
         self.force_N=0.;self.iq_A=0.;self.phase_current_A=0.
 
@@ -854,7 +1081,10 @@ class SimMeasurements:
                     x = start + (end-start)*j/n
                     angle = p.angle_sign*x*TWO_PI/actual_pitch
                     raw = p.angle_sign*(angle+.004*math.sin(2*angle))*p.pitch_mm/TWO_PI
-                    dense.append(dict(direction=leg, raw_mm=raw, truth_mm=x, seq=len(dense)+1, t=len(dense)*.01))
+                    phase = angle + .004*math.sin(2*angle)
+                    dense.append(dict(direction=leg, raw_mm=raw, truth_mm=x, seq=len(dense)+1, t=len(dense)*.01,
+                                      sin_raw=p.sin_offset+p.sin_amplitude*math.sin(phase),
+                                      cos_raw=p.cos_offset+p.cos_amplitude*math.cos(phase)))
             csv_rows(folder/'position_lut_samples.csv', dense)
         capture_state='failed'
         try:

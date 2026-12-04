@@ -7,15 +7,12 @@ import math
 from statistics import fmean
 
 from prod_analysis import _linfit
-from prod_phase_checkpoint import recorded_a_driver
 from prod_report_plot_data import figure_model, plot_binding
 
 
 TITLE = 'A、B 相电流随 PWM 的变化'
 CHANNELS = {'A': ('ccr_pa0', 'ccr_pa1', 'ia_A'),
             'B': ('ccr_pa22', 'ccr_pa25', 'ib_A')}
-LEGACY_CHANNELS = {'A': ('ccr_pa22', 'ccr_pa25', 'ia_A'),
-                   'B': ('ccr_pa0', 'ccr_pa1', 'ib_A')}
 PWM_PERIOD = 4199
 
 
@@ -28,17 +25,12 @@ def _whole(value):
 
 
 def _read_points(rows):
-    rows = list(rows)
-    driver = recorded_a_driver(rows)
     points = {phase: [] for phase in CHANNELS}
-    if driver not in (None, 'DRV1', 'DRV2'):
-        return points
-    channels = LEGACY_CHANNELS if driver == 'DRV2' else CHANNELS
     for row in rows:
         phase = row.get('phase')
         if phase not in CHANNELS or str(row.get('ccr_confirmed')).strip().lower() not in ('true', '1'):
             continue
-        positive, negative, current = channels[phase]
+        positive, negative, current = CHANNELS[phase]
         try:
             high, low = _whole(row[positive]), _whole(row[negative])
             if not (0 <= high <= PWM_PERIOD and 0 <= low <= PWM_PERIOD and _whole(row['sample_count']) > 0):

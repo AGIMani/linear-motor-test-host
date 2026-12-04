@@ -19,7 +19,7 @@ from prod_recipes import make_recipe
 from prod_report import Workpiece, save_json
 from prod_dynamic_speed import resolve_speed
 from prod_force_speed_comparison import (MODE, RELATIVE_PNG, ZERO_COLOR, collect_runs,
-    line_series, export_comparison, report_image_matches, saved_plot_model, speed_palettes)
+    line_series, export_comparison, report_image_matches, speed_palettes)
 from prod_chart import Chart
 
 
@@ -111,16 +111,6 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(len([line for line in series if line['name']]), 2)
         self.assertEqual({line['color'] for line in series}, {series[0]['color']})
         self.assertEqual([bool(line['dash']) for line in series], [False, False, True, True])
-
-    def test_downloadable_curve_keeps_all_measured_segments_and_the_gap(self):
-        target = self.work.folder/RELATIVE_PNG
-        pairs = [dict(status='已配对' if x != 2 else '缺失', target_stroke_mm=x,
-                      cogging_force_N=x, friction_force_N=9-x) for x in range(5)]
-        save_json(target.with_suffix('.json'), dict(recipe=self.recipe, simulated=True,
-                  runs=[dict(requested_mm_s=1., actual_mm_s=1., pairs=pairs)]))
-        traces = saved_plot_model(target)['panels'][0]['traces']
-        self.assertEqual([t['label'] for t in traces], ['1 mm/s · 齿槽力', '1 mm/s · 摩擦力', '0 N 基准线'])
-        self.assertEqual(traces[0]['points'], [[0, 0, False], [1, 1, True], [3, 3, False], [4, 4, True]])
 
     def test_export_includes_pending_result_red_zero_and_portable_report(self):
         self.capture(1.)

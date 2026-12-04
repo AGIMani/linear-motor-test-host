@@ -223,7 +223,7 @@ def _phase_completed(folder, result, recipe, origin, simulated):
 def _completed(session, task, record, recipe, simulated):
     folder = _folder(session, task, record)
     result = _json(folder, '结果.json')
-    if task == 'elec_alignment':
+    if task in ('elec_alignment', 'thrust_scan'):
         ready, reason = result_ready(task, result, folder)
         if not ready:
             raise ValueError(reason)
@@ -378,8 +378,11 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
                     # pending until this resumed 1 mm/s capture finishes.
                     continue
                 outcome['completed'].add(name)
-        if not set(ORDER[:ORDER.index(task)]).issubset(outcome['completed']):
-            raise ValueError('请先完成前面的实验并确认结果完整，再继续当前节点')
+        for prior in ORDER[:ORDER.index(task)]:
+            if prior not in outcome['completed']:
+                from prod_recipes import TASKS
+                raise ValueError(f'当前流程的下一项是“{TASKS[prior]}”，请点击该项的“继续”。'
+                                 '已完成并通过核验的项目将自动跳过。')
     if task in outcome['completed']:
         return outcome
     record = records.get(task)
@@ -398,8 +401,22 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
         before, now = (pass_recipe(r, REFERENCE) for r in (before, now))
     if not same_recipe(before, now, include_force_speed=task == 'hall'):
         raise ValueError('当前采样参数与原实验不一致，请恢复原参数后续测')
-    if task == 'elec_alignment':
-        # The acquisition worker recovers complete round trips from this same task folder.
+    if task == 'thrust_scan':
+        from prod_vector_resume import ATTEMPTS, RAW
+        from prod_vector_scan import THRUST_ANGLES
+        history = _path(folder, ATTEMPTS, required=False)
+        sources = [Path(RAW)]
+        if history.is_dir():
+            sources.extend(Path(ATTEMPTS)/p.name for p in history.iterdir() if p.is_dir() and p.name.isdecimal())
+        for source in sources:
+            name = source/'config.json'
+            if _path(folder, name, required=False).is_file():
+                config = _json(folder, name).get('config')
+                if (not isinstance(config, dict) or config.get('experiment') != 'thrust_scan'
+                        or config.get('angles_deg') != list(THRUST_ANGLES)):
+                    raise ValueError('原推力系数记录的角度计划与当前四角度不一致，请查看原报告，或选择“单独测量”重新采集。')
+    if task in ('elec_alignment', 'thrust_scan'):
+        # The worker validates offsets and complete round trips against the live recipe and zero.
         outcome['resume'] = True
         if record.get('state') == 'running':
             outcome['stopped_tasks'].append(task)

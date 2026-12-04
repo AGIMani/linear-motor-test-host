@@ -3,7 +3,7 @@
 /* Small motor 1, node 1. Capture phase_hall_20261027_195657_010791.
  * Increase-only mean across five positions; reverse sweep held out.
  * Five measured levels + four redundant midpoint knots, NOT nine measured levels.
- * A/DRV1 -> Sin; B/DRV2 -> Cos. Subtract delta before normalization/atan2.
+ * A/DRV2 -> Cos; B/DRV1 -> Sin. Subtract delta before normalization/atan2.
  * Simultaneous-current performance awaits online iq validation.
  */
 static inline float APP_HallCurrentComp_S_CosDelta(float currentA)

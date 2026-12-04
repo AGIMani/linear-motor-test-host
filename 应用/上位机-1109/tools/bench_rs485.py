@@ -282,6 +282,9 @@ class BenchService:
     def _wait_io_gap(self, endpoint, delay):
         self.stop.wait(delay)
 
+    def _timed_sensor_reads(self):
+        return getattr(self, '_position_trigger', None) is not None or getattr(self, '_vector_sampling', False)
+
     def _exchange(self, port, e, request, read_count=None):
         """One serialized request/response; failures keep the exact bytes seen."""
         self._transaction_clock.last = None
@@ -399,7 +402,7 @@ class BenchService:
         unit_hex = ""
         alarm = state = None
         if e.role == "scale":
-            if getattr(self, '_position_trigger', None) is not None:
+            if self._timed_sensor_reads():
                 request, frame, timing = self._read_with_timing(port, e, 0x1000, 2)
                 raw, value = decode_bs2t(frame, e.address, e.scale, e.offset)
                 return Reading(e.role, seq, (timing['request_mono_s']+timing['receive_mono_s'])/2,

@@ -23,8 +23,8 @@ SMALL_AUTO_ZERO_REFERENCE_MM = sum((1526.892, 1527.087, 1526.891, 1526.723)) / 4
 LARGE_AUTO_ZERO_REFERENCE_MM = sum((1538.914, 1535.367, 1536.001, 1536.640, 1535.857)) / 5 - 1.5
 HALL_MIN_TRAVEL_MM = {'small': 12.4, 'medium': 16.95}
 THRUST_POSITION_COUNT = 8
-TASKS = {'hall': '齿槽力·动摩擦力与霍尔位置查表', 'elec_alignment': '电角度标定、推力系数',
-         'phase_hall': '电流对霍尔影响'}
+TASKS = {'hall': '齿槽力·动摩擦力与霍尔位置查表', 'phase_hall': '电流对霍尔影响',
+         'elec_alignment': '电角度标定', 'thrust_scan': '推力系数测量'}
 LEGACY_TASKS = {'thrust': '八位置推力系数（历史单项记录）', 'force':'齿槽力与摩擦力（历史单项记录）'}
 # Small motors use four equal intervals from 0 A to the 2 A ceiling.  Keep
 # the 0 A baseline because the thrust fit compares powered force with the

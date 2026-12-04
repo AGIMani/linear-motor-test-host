@@ -102,6 +102,53 @@ class _Curve:
         return None, [], reason, outside
 
 
+def display_force_pairs(force):
+    """Official grid rows, ordered by analysis coordinate for drawing."""
+    pairs = force.get('pairs', ())
+    return sorted(pairs, key=lambda p: (int(p.get('cycle') or 1), float(p['target_stroke_mm'])))
+
+
+def _display_join(previous, current, force):
+    if int(previous.get('cycle') or 1) != int(current.get('cycle') or 1):
+        return False
+    x, y = float(previous['target_stroke_mm']), float(current['target_stroke_mm'])
+    mode = force.get('acquisition_mode') or previous.get('acquisition_mode')
+    step = previous.get('step_mm') or current.get('step_mm') or force.get('step_mm')
+    # Early stationary records used configurable positions and carry only the two measured positions.
+    stationary = mode == 'stationary' or (not mode and 'forward_position_mm' in previous
+                                          and 'forward_raw_position_mm' not in previous)
+    if step is not None or not stationary:
+        if abs(y - x - float(step or .3)) > 1e-6:
+            return False
+    for leg in ('forward', 'return'):
+        a = (previous.get('interpolation_sources') or {}).get(leg, ())
+        b = (current.get('interpolation_sources') or {}).get(leg, ())
+        for name in ('capture_segment', 'point_index'):
+            left = {int(r[name]) for r in a if r.get(name) not in (None, '')}
+            right = {int(r[name]) for r in b if r.get(name) not in (None, '')}
+            if not left or not right:
+                continue
+            if name == 'capture_segment' and len(left | right) != 1:
+                return False
+            if name == 'point_index' and min(abs(u-v) for u in left for v in right) > 1:
+                return False
+    return True
+
+
+def display_force_segments(force):
+    """Separate plotting paths at unpaired rows, missing grid points and capture boundaries."""
+    segments, active = [], []
+    for pair in display_force_pairs(force):
+        if pair.get('status') != STATUS_PAIRED:
+            active = []
+            continue
+        if not active or not _display_join(active[-1], pair, force):
+            active = []
+            segments.append(active)
+        active.append(pair)
+    return segments
+
+
 def _detrend(x, y):
     design = np.column_stack((np.ones(len(x)), x-x.mean()))
     return y-design@np.linalg.lstsq(design, y, rcond=None)[0]

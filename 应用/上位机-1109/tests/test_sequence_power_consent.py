@@ -41,6 +41,7 @@ class SequencePowerConsentTests(unittest.TestCase):
         app.withdraw()
         self.cancel_timers()
         app.serial.set('SIM-CONSENT')
+        app.travel.set('-19')
         recipe = app.recipe()
         app.positioning.connected = True
         app.positioning.reference_mm = 1535.539
@@ -117,16 +118,104 @@ class SequencePowerConsentTests(unittest.TestCase):
                 record=app.session.data['measurements'][task]
                 self.assertEqual(record['state'],'completed')
                 self.assertTrue((app.session.folder/record['folder']/'结果.json').is_file())
+        self.assertEqual(len(app.views['thrust_scan']['peak_table'].get_children()), 4)
         app.sequence_start_button.invoke()
         self.assertEqual(app.sequence.current,'hall',app.sequence_status.get())
         self.assertTrue(app.sequence_power.get())
 
-    def test_vector_scan_requires_the_workpiece_force_baseline(self):
+    def test_invalid_thrust_window_stops_only_the_fourth_experiment(self):
         app = self.app
-        app.sequence_remeasure_buttons['elec_alignment'].invoke()
+        app.travel.set('19')
+        app.workpiece_ready.set(True)
+        app.sequence_start_button.invoke()
+        self.assertEqual(app.sequence.current, 'hall', app.sequence_status.get())
+        deadline = time.monotonic() + 60.
+        while time.monotonic() < deadline:
+            if app.sequence.phase in ('waiting', 'retry'):
+                app._sequence_tick()
+            app._poll_impl()
+            self.cancel_timers()
+            if app.sequence.phase == 'error':
+                break
+            time.sleep(.005)
+        self.assertEqual((app.sequence.current, app.sequence.phase), ('thrust_scan', 'error'),
+                         app.sequence_status.get())
+        self.assertIn('无重叠', app.sequence_status.get())
+        records = app.session.data['measurements']
+        self.assertEqual([records[t]['state'] for t in ORDER[:3]], ['completed'] * 3)
+        self.assertNotEqual(records.get('thrust_scan', {}).get('state'), 'completed')
+        self.assertFalse((app.session.folder/'推力系数测量'/'自动往返原始数据'/'points.csv').exists())
+        self.assertEqual(app.travel.get(), '19')
+        self.assertIn('-14 至 -1 mm', app.views['thrust_scan']['recipe'].get())
+
+    def run_independent_button(self, task):
+        app = self.app
+        self.assertIsNone(app.session)
+        with (patch.object(app, '_sequence_prepare_stage_flash') as stage_write,
+              patch.object(app, '_sequence_prior_ready') as prior):
+            app.sequence_remeasure_buttons[task].invoke()
+            self.assertEqual(app.sequence.single_task, task, app.sequence_status.get())
+            self.finish()
+            stage_write.assert_not_called()
+            prior.assert_not_called()
+        records = app.session.data['measurements']
+        self.assertEqual({name for name, entry in records.items() if entry.get('state') == 'completed'}, {task})
+        result = app.session.folder / records[task]['folder'] / '结果.json'
+        self.assertTrue(result.is_file())
+        self.assertTrue(records[task]['standalone'])
         self.assertFalse(app.sequence.active)
-        self.assertIsNone(app.job)
-        self.assertIn('1 mm/s', app.sequence_status.get())
+        return json.loads(result.read_text(encoding='utf-8-sig'))
+
+    def test_standalone_hall_on_empty_workpiece(self):
+        self.run_independent_button('hall')
+
+    def test_standalone_phase_hall_on_empty_workpiece(self):
+        self.run_independent_button('phase_hall')
+
+    def test_standalone_electrical_angle_on_empty_workpiece(self):
+        result = self.run_independent_button('elec_alignment')
+        self.assertTrue(result['measurement_complete'])
+        self.assertFalse(result.get('preflight_flash'))
+
+    def test_standalone_thrust_on_empty_workpiece(self):
+        self.run_independent_button('thrust_scan')
+        self.assertEqual(len(self.app.views['thrust_scan']['peak_table'].get_children()), 4)
+
+    def test_failed_angle_record_does_not_block_or_change_during_single_thrust(self):
+        from prod_report import Workpiece
+
+        app = self.app
+        session = Workpiece(app.results_root, app.recipe(), simulate=True)
+        angle = session.start('elec_alignment')
+        record = session.data['measurements']['elec_alignment']
+        record.update(state='failed', error='磁栅到位复核失败')
+        source = angle / 'B扫参采集设置.json'
+        source.write_text('{"speed_mm_s":3}', encoding='utf-8')
+        session.save()
+        original = copy.deepcopy(record)
+        with patch.object(app, '_sequence_prepare_stage_flash') as stage_write:
+            app.sequence_remeasure_buttons['thrust_scan'].invoke()
+            self.finish()
+            stage_write.assert_not_called()
+        self.assertEqual(app.session.data['measurements']['elec_alignment'], original)
+        self.assertEqual(json.loads(source.read_text(encoding='utf-8')), {'speed_mm_s': 3})
+        self.assertEqual(app.session.data['measurements']['thrust_scan']['state'], 'completed')
+
+    def test_single_angle_resume_retains_scope_without_shared_flow_file(self):
+        from prod_report import Workpiece
+
+        app = self.app
+        session = Workpiece(app.results_root, app.recipe(), simulate=True)
+        session.set_origin(app.positioning.reference_mm, app.positioning.axis_sign)
+        session.start('elec_alignment', standalone=True)
+        session.data['measurements']['elec_alignment'].update(state='stopped', error='操作者停止')
+        session.save()
+        with patch.object(app, '_sequence_prepare_stage_flash') as stage_write:
+            app.sequence_continue_buttons['elec_alignment'].invoke()
+            self.assertEqual(app.sequence.single_task, 'elec_alignment', app.sequence_status.get())
+            self.finish()
+            stage_write.assert_not_called()
+        self.assertEqual(set(app.session.data['measurements']), {'elec_alignment'})
 
     def test_launch_command_with_no_workpiece_cannot_authorize_power(self):
         app=self.app

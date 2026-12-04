@@ -135,6 +135,17 @@ class PwmReceiver:
         with self.lock:
             return list(self.samples)
 
+    def since(self, timestamp):
+        # Typical polls receive zero or one frame even late in a long scan.
+        with self.lock:
+            batch = []
+            for sample in reversed(self.samples):
+                if sample.t <= timestamp:
+                    break
+                batch.append(sample)
+        batch.reverse()
+        return batch
+
     def latest(self):
         with self.lock:
             return self.samples[-1] if self.samples else None
@@ -425,7 +436,8 @@ class PwmHallRun:
 
     def drain(self):
         fresh = []
-        for s in self.receiver.history():
+        history = getattr(self.receiver, 'since', None)
+        for s in (history(self.last_t) if history else self.receiver.history()):
             if s.t <= self.last_t:
                 continue
             self.last_t, self.latest = s.t, s
@@ -439,7 +451,7 @@ class PwmHallRun:
                 fresh.append(s)
                 self.last_adc = s.sample_seq
                 self.adc_changed_at = s.t
-        if self.raw_file:
+        if self.raw_file and fresh:
             self.raw_file.flush()
         return fresh
 
@@ -907,7 +919,7 @@ class PwmHallRun:
             raise RuntimeError("本点不同ADC序号样本不足5帧，已保存原始数据")
         amps = [s.ia_A if self.phase == 1 else s.ib_A for s in samples]
         row = dict(step=self.step, phase="A" if self.phase == 1 else "B", leg=leg,
-                   target_ccr=self.target, ccr_confirmed=True, phase_a_driver='DRV1',
+                   target_ccr=self.target, ccr_confirmed=True,
                    ccr_pa0=samples[-1].ccr[0], ccr_pa1=samples[-1].ccr[1], ccr_pa25=samples[-1].ccr[2], ccr_pa22=samples[-1].ccr[3],
                    measured_A=st.mean(amps), current_std_A=st.pstdev(amps),
                    hall_sin=st.mean(s.hall_sin for s in samples), hall_cos=st.mean(s.hall_cos for s in samples),

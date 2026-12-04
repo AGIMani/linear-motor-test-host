@@ -23,6 +23,27 @@ from test_standalone_report import png
 
 
 class ReportAlignmentTests(unittest.TestCase):
+    def test_static_and_html_force_traces_join_adjacent_historical_pairs_and_stop_at_gaps(self):
+        from prod_report import _report_force_pairs, plot_result
+        pairs = [dict(target_stroke_mm=.3 * i, status='已配对', cogging_force_N=i, friction_force_N=1.,
+                      forward_force_N=i+1., return_force_N=i-1.) for i in range(63)]
+        for i in (0, 62):
+            pairs[i]['status'] = '超出共同范围'
+        for missing, expected_lengths in ((False, [61]), (True, [29, 31])):
+            if missing:
+                pairs[30]['status'] = '数据无效'
+            html = _report_force_pairs({'pairs': pairs})
+            model = plot_result(None, 'force', {'pairs': pairs}, model_only=True)
+            trace = next(t for t in model['panels'][1]['traces'] if t['label'] == '齿槽力')
+            expected = [[p['x'], p['cogging'], p['joined']] for p in html if p['valid']]
+            self.assertEqual(trace['points'], expected)
+            lengths = []
+            for _x, _force, joined in expected:
+                if not joined:
+                    lengths.append(0)
+                lengths[-1] += 1
+            self.assertEqual(lengths, expected_lengths)
+
     def test_snapshot_preserves_segments_and_does_not_fit(self):
         data = rows(.6)
         for row in data[30:63]:
@@ -176,7 +197,7 @@ document.addEventListener("DOMContentLoaded", () => {
       text: s.parentElement.textContent, color: getComputedStyle(s).borderTopColor
     })),
     caption: id("aligned-hall-adc")?.closest("figure").querySelector("figcaption").textContent,
-    other: [...document.querySelectorAll("h2")].some(h => h.textContent.includes("电角度标定、推力系数") && visible(h)),
+    other: [...document.querySelectorAll("h2")].some(h => h.textContent.includes("电角度标定") && visible(h)),
     modals: document.querySelectorAll("dialog[open]").length,
     raw: [...document.querySelectorAll("[data-force-original]")].some(visible)
   });

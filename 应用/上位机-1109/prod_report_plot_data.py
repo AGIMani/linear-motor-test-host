@@ -60,19 +60,26 @@ def figure_model(fig):
     panels = []
     for ax in fig.axes:
         traces = []
-        annotations = {(float(note.xy[0]), float(note.xy[1])): note.get_text()
-                       for note in ax.texts if isinstance(note, Annotation) and note.xycoords == 'data'}
+        notes = [note for note in ax.texts if isinstance(note, Annotation) and note.xycoords == 'data']
+        annotations = {tuple(note.xy): note.get_text() for note in notes}
+        # A visible point label belongs to its own trace even when two peaks coincide.
+        point_labels = {(note.get_gid().removeprefix('point-label:'), *note.xy): note for note in notes
+                        if (note.get_gid() or '').startswith('point-label:')}
         xlim, ylim = tuple(ax.get_xlim()), tuple(ax.get_ylim())
 
         def add(artist, points, label, color, dashed=False, marker=None):
             if not artist.get_visible() or not points:
                 return
+            label = _label(artist, label)
             if marker and annotations:
                 for point in points:
-                    label_at_point = annotations.get((point[0], point[1]))
-                    if label_at_point:
-                        point.append(label_at_point)
-            trace = dict(label=_label(artist, label), color=to_hex(color), points=points,
+                    xy = (point[0], point[1])
+                    note = point_labels.get((label, *xy))
+                    if note is not None:
+                        point.extend([note.get_text(), list(note.get_position())])
+                    elif xy in annotations:
+                        point.append(annotations[xy])
+            trace = dict(label=label, color=to_hex(color), points=points,
                          dashed=bool(dashed), marker=marker)
             match = re.match(r'speed_([.\d]+)_', artist.get_gid() or '')
             if match:

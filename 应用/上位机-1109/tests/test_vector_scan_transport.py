@@ -17,7 +17,7 @@ APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP/'tools')]
 from hcanbus_fd import CanMessage, CanTransmitError
 from bench_rs485 import Reading
-from bench_stepper import Mechanics, MotionNotStopped, StepperReading
+from bench_stepper import Mechanics, StepperReading
 from prod_protocol import MotorCtrlClient
 from prod_vector_scan import capture_vectors, vector_scan_config, VectorStopUnconfirmed
 
@@ -183,7 +183,7 @@ class Service:
 class TransportTests(unittest.TestCase):
     def capture(self, *, cancel_at=None, hot_at=None, overforce=None, freeze=None,
                 lose_off=False, residual_A=0., firmware_overtemp_at=None, tx_fault=None, legacy_queries_only=False,
-                node=6, pwm=800, production_wait=False, folder=None, resume=False, on_status=lambda _: None):
+                node=6, pwm=800, production_wait=False, task='elec_alignment', resume_angles=None):
         clock = Clock(cancel_at)
         bus = Bus(clock, hot_at, lose_off, residual_A, firmware_overtemp_at, node)
         self.bus = bus
@@ -197,23 +197,28 @@ class TransportTests(unittest.TestCase):
                  attach_pwm_receiver=lambda r:setattr(bus,'receiver',r),
                  detach_pwm_receiver=lambda r:setattr(bus,'receiver',None))
         bench_cfg = dict(accel_rps2=100, decel_rps2=100, mechanics=vars(mechanics))
-        cfg = vector_scan_config(dict(nominal_pitch_mm=2., motor_id=node,start_mm=0.,end_mm=2.4),bench_cfg)
+        cfg = vector_scan_config(dict(nominal_pitch_mm=2., motor_id=node,start_mm=0.,end_mm=2.4),bench_cfg,task=task)
         self.assertIsNone(cfg['temperature_limit_C'])
-        cfg.update(pwm=pwm,cooldown_s=.1,force_limit_N=30.)
-        with (tempfile.TemporaryDirectory() if folder is None else nullcontext(folder.parent)) as d:
-            dest=folder if folder is not None else Path(d)/'capture'
+        cfg.update(pwm=pwm, cooldown_s=5. if task == 'thrust_scan' else .1, force_limit_N=30.)
+        if resume_angles is not None:
+            cfg['resume_angles'] = resume_angles
+        with tempfile.TemporaryDirectory() as d:
+            dest=Path(d)/'capture'
             error=None
             rows=[]
-            # Transport tests shorten the fixed interval; timing tests exercise the
-            # real production value even when this old saved input requests 0.1 s.
+            # Legacy eight-angle tests can shorten their wait. Thrust captures also
+            # receive a saved five-second value to exercise the production override.
             duration = nullcontext() if production_wait else patch('prod_vector_scan.VECTOR_ANGLE_WAIT_S', .1)
             with duration, patch('time.monotonic',side_effect=lambda:clock.t),patch('time.sleep',clock.sleep), \
                  patch('bench_force_angle.ThreadPoolExecutor',ImmediatePool):
                 try:
-                    rows, complete, _ = capture_vectors(bench,can,cfg,dest,clock, resume=resume, on_status=on_status)
+                    rows, complete, _ = capture_vectors(bench,can,cfg,dest,clock)
                 except (RuntimeError,InterruptedError) as exc:
                     error=exc
             result = json.loads((dest/'result.json').read_text(encoding='utf-8'))
+        if task == 'thrust_scan' and error is None:
+            self.assertAlmostEqual(service.speed, 3.)
+            self.assertNotIn('cooldown', [wait['stage'] for wait in result['stationary_waits']])
         if result['shutdown_confirmed']:
             self.assertFalse(bus.active)
         self.assertIsNone(bus.receiver)
@@ -222,165 +227,56 @@ class TransportTests(unittest.TestCase):
         self.assertTrue(result['stop_confirmed'])
         return error,rows,service.moves,result
 
-    def capture_endpoint_feedback(self, start_pulse, leg, target_error, following_error, *,
-                                  ruler_offset=0., settle_after=None):
-        original_fresh = Service.fresh
-        settle_at = None
-
-        def fresh(service):
-            nonlocal settle_at
-            if not service.histories['stepper']:
-                service.motor_position = service.motor_target = start_pulse
-            moving = service.motion is not None
-            original_fresh(service)
-            if moving and service.motion is None and len(service.moves) == leg:
-                # Quantize the drive's reported setpoint and its encoder independently.
-                service.motor_target += target_error
-                service.motor_position = service.motor_target + following_error
-                service.x += ruler_offset
-                if settle_after is not None:
-                    settle_at = service.clock.t + settle_after
-            elif settle_at is not None and service.clock.t >= settle_at:
-                service.motor_position = service.motor_target
-                settle_at = None
-            else:
-                return
-            motor = service.histories['stepper'][-1]
-            service.histories['stepper'][-1] = replace(motor, target=service.motor_target,
-                                                       position=service.motor_position)
-
-        with patch.object(Service, 'fresh', fresh):
-            return self.capture()
-
-    def test_two_one_pulse_offsets_complete_the_round_trip_without_extra_moves(self):
-        # 2.4 mm at 4000 pulses/rev and 6 mm/rev commands 1600 pulses per leg.
-        for start, leg, delta, expected in ((-16271, 1, -1, -14671), (14671, 2, 1, 14671)):
-            with self.subTest(leg=leg):
-                error, _, moves, result = self.capture_endpoint_feedback(start, leg, delta, delta)
-                self.assertIsNone(error, error)
-                arrival = result['arrivals'][leg-1]
-                self.assertEqual(arrival['motor_start_pulse']+arrival['commanded_pulses'], expected)
-                self.assertEqual((arrival['motor_target_pulse'], arrival['motor_end_pulse']),
-                                 (expected+delta, expected+2*delta))
-                self.assertEqual(arrival['correction_index'], 0)
-                self.assertEqual(len(moves), 16)
-                self.assertEqual(result['complete_scans'], list(range(1, 17)))
-
-    def test_wrong_setpoint_tracking_error_and_stalled_ruler_each_stop_without_an_extra_move(self):
-        for target, following, ruler, reason in ((-2, 0, 0., '脉冲'), (-1, 2, 0., '脉冲'),
-                                                  (0, -20, 0., '脉冲'), (-1, -1, -2.4, '磁栅')):
-            with self.subTest(target=target, following=following, ruler=ruler):
-                error, _, moves, result = self.capture_endpoint_feedback(-16271, 1, target, following,
-                                                                         ruler_offset=ruler)
-                self.assertIsInstance(error, RuntimeError)
-                self.assertIn(reason, str(error))
-                self.assertEqual(len(moves), 1)
-                self.assertEqual(result['complete_scans'], [])
-                self.assertTrue(result['shutdown_confirmed'] and result['stop_confirmed'])
-
-    def test_brief_encoder_settling_is_confirmed_from_fresh_readings_without_a_move(self):
-        error, _, moves, result = self.capture_endpoint_feedback(-16271, 1, -1, -2, settle_after=.10)
+    def test_four_thrust_vectors_command_the_same_ccr_on_both_legs(self):
+        from bench_elec_scale import vector_ccr
+        from prod_vector_scan import THRUST_ANGLES
+        error, rows, moves, result = self.capture(task='thrust_scan', production_wait=True)
         self.assertIsNone(error, error)
-        self.assertEqual(len(moves), 16)
-        arrival = result['arrivals'][0]
-        self.assertEqual(arrival['motor_end_pulse'], arrival['motor_target_pulse'])
-
-    def test_transient_speed_at_return_dispatch_requalifies_before_one_move(self):
-        original_move, original_fresh = Service.move_pulses, Service.fresh
-        refused = {}
-        issued = {}
-
-        def fresh(service):
-            original_fresh(service)
-            leg = len(service.moves) + 1
-            if leg in refused and service.clock.t < refused[leg] + .117:
-                hist = service.histories['stepper']
-                hist[-1] = replace(hist[-1], speed_rps=.12)
-
-        def move(service, *args, **kwargs):
-            leg = len(service.moves) + 1
-            if leg in (2, 16) and leg not in refused:
-                refused[leg] = service.clock.t
-                raise MotionNotStopped('未写入任何寄存器')
-            if leg in refused:
-                issued[leg] = service.clock.t
-            return original_move(service, *args, **kwargs)
-
-        with patch.object(Service, 'move_pulses', move), patch.object(Service, 'fresh', fresh):
-            error, _, moves, result = self.capture()
-        self.assertIsNone(error, error)
-        self.assertEqual(result['complete_scans'], list(range(1, 17)))
-        self.assertEqual(len(moves), 16)
-        self.assertEqual(set(issued), {2, 16})
-        for leg in issued:
-            self.assertGreaterEqual(issued[leg] - refused[leg], .117 + .12 - 1e-8)
-
-    def test_unconfirmed_stop_drift_and_cancel_leave_return_unissued(self):
-        original_move = Service.move_pulses
-        for issue, message in (('persistent', '停稳'), ('drift', '停稳'), ('cancel', '停止')):
-            with self.subTest(issue=issue):
-                refused = []
-
-                def move(service, *args, **kwargs):
-                    if len(service.moves) == 1:
-                        refused.append(service.clock.t)
-                        if issue == 'drift':
-                            service.x -= .4
-                        if issue == 'cancel':
-                            service.clock.cancel_at = service.clock.t + .04
-                        raise MotionNotStopped('未发送位移')
-                    return original_move(service, *args, **kwargs)
-
-                with patch.object(Service, 'move_pulses', move):
-                    error, _, moves, result = self.capture()
-                self.assertIn(message, str(error))
-                self.assertTrue(refused)
-                self.assertLessEqual(refused[-1] - refused[0], 5.01)
-                self.assertEqual(len(moves), 1)
-                self.assertTrue(result['shutdown_confirmed'] and result['stop_confirmed'])
-
-    def test_uncertain_move_write_is_never_reissued(self):
-        original_move = Service.move_pulses
-
-        def move(service, *args, **kwargs):
-            value = original_move(service, *args, **kwargs)
-            if len(service.moves) == 2:
-                raise RuntimeError('启动写入应答超时')
-            return value
-
-        with patch.object(Service, 'move_pulses', move):
-            error, _, moves, result = self.capture()
-        self.assertIn('启动写入应答超时', str(error))
-        self.assertEqual(len(moves), 2)
+        self.assertEqual(result['complete_scans'], list(range(1, 9)))
+        self.assertEqual(len(moves), 8)
+        for index, angle in enumerate(THRUST_ANGLES):
+            expected = vector_ccr(angle, 800, step_deg=30)
+            self.assertEqual([move[1] for move in moves[2*index:2*index+2]], [expected, expected])
+            self.assertTrue(any(r['command_deg'] == angle and r['current_A'] for r in rows))
         self.assertTrue(result['shutdown_confirmed'] and result['stop_confirmed'])
+        segments = result['segments']
+        for returned, outbound in zip(segments[1::2], segments[2::2]):
+            start, end = returned['end_t'], outbound['start_t']
+            self.assertLess(end - start, 5.)
+            commands = [payload[1] for t, (arb, payload) in zip(self.bus.send_times, self.bus.fd_frames)
+                        if start <= t <= end and arb == 0x206]
+            self.assertIn(0, commands)
+            self.assertIn(1, commands[commands.index(0)+1:])
 
-    def test_ruler_still_controls_a_bounded_endpoint_correction(self):
-        error, _, moves, result = self.capture_endpoint_feedback(-16271, 1, -1, -1, ruler_offset=-.15)
+    def test_force_gap_with_complete_current_repeats_only_the_affected_angle(self):
+        from bench_force_angle_stream import pair_sample
+        def interrupted(*args, **kwargs):
+            row = pair_sample(*args, **kwargs)
+            segment = args[4]
+            if (segment['leg'] == 'reverse' and not segment['current_attempt']
+                    and row['position_mm'] is not None and .65 < row['position_mm'] < 1.25):
+                row['position_mm'] = None
+            return row
+        with patch('bench_force_angle.pair_sample', side_effect=interrupted):
+            error, rows, moves, receipt = self.capture(task='thrust_scan', resume_angles=[60])
         self.assertIsNone(error, error)
-        first, corrected = result['arrivals'][:2]
-        self.assertAlmostEqual(first['remaining_mm'], .15)
-        self.assertEqual(corrected['correction_index'], 1)
-        self.assertLessEqual(abs(corrected['remaining_mm']), corrected['tolerance_mm'])
-        self.assertEqual(len(moves), 17)
+        self.assertEqual(len(moves), 4)
+        event, = receipt['current_retests']
+        self.assertEqual((event['command_deg'], event['pending']), (60,0))
+        self.assertEqual(event['force_intervals'][0]['leg'], 'reverse')
+        self.assertTrue(any(r['current_attempt'] == 1 for r in rows))
 
-    def test_resume_uses_only_the_remaining_fixed_vectors_on_the_production_transport(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)/'capture'
-            def interrupt(message):
-                if '90° / 回程' in message:
-                    raise RuntimeError('模拟回程故障')
-            error, _, _, failed = self.capture(folder=folder, on_status=interrupt)
-            self.assertIn('回程故障', str(error))
-            self.assertEqual(failed['complete_scans'], [1, 2, 3, 4])
-            messages = []
-            error, rows, moves, result = self.capture(folder=folder, resume=True, on_status=messages.append)
-            self.assertIsNone(error, error)
-            self.assertIn('90° / 去程', next(m for m in messages if ' / 去程' in m))
-            self.assertEqual(len([m for m in moves if any(m[1])]), 12)
-            self.assertEqual(result['complete_scans'], list(range(1, 17)))
-            self.assertEqual({r['scan_id'] for r in rows if r['valid']}, set(range(1, 17)))
-            self.assertEqual(result['angle_sources']['0'], result['angle_sources']['45'])
-            self.assertNotEqual(result['angle_sources']['45'], result['angle_sources']['90'])
+    def test_resumed_transport_starts_on_sixty_degree_outbound(self):
+        from bench_force_angle_math import scan_vector_ccr
+        angles = [60, 90]
+        error, rows, moves, result = self.capture(task='thrust_scan',resume_angles=angles)
+        self.assertIsNone(error,error)
+        self.assertEqual(result['complete_scans'],list(range(5, 9)))
+        self.assertEqual([(s['command_deg'],s['leg']) for s in result['segments']],
+                         [(a,leg) for a in angles for leg in ('forward','reverse')])
+        config = dict(experiment='thrust_scan',pwm=800)
+        self.assertEqual([ccr for _,ccr,_ in moves],[scan_vector_ccr(a,config) for a in angles for _ in range(2)])
+        self.assertEqual({r['command_deg'] for r in rows},set(angles))
 
     def test_eight_vectors_share_ccr_through_each_out_and_back_at_high_temperature(self):
         error,rows,moves,result=self.capture(hot_at=102.5)

@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from prod_force_acceptance import REPORT_ANCHOR, force_acceptance_html, saved_force_assessment
 from prod_recipes import safe_name
-from prod_report import CURVE_VIEWER_META, FORCE_REPORT_META, SUMMARY_DIR, Workpiece
+from prod_report import CURVE_VIEWER_META, FORCE_REPORT_META, REPORT_LAYOUT_META, SUMMARY_DIR, Workpiece
 
 EXPORT_DIR = '实验1力学判定_离线报告'
 _PAGE = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -33,7 +33,7 @@ def current_report(path, record_file):
             return False
         with path.open('rb') as handle:
             header = handle.read(2048)
-            return all(marker.encode('ascii') in header for marker in (FORCE_REPORT_META, CURVE_VIEWER_META))
+            return all(marker.encode('ascii') in header for marker in (FORCE_REPORT_META, CURVE_VIEWER_META, REPORT_LAYOUT_META))
     except OSError:
         return False
 

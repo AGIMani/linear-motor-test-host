@@ -87,7 +87,7 @@ class ManualForceAlignmentUITests(unittest.TestCase):
         button = self.app.time_compensation_report_button
         self.assertEqual(str(button['state']), 'normal')
         self.assertEqual(self.app.manual_force_align_button['text'], '重新对齐去回程力')
-        with patch('prod_app.webbrowser.open', return_value=True) as opened:
+        with patch('prod_manual_force_alignment.webbrowser.open', return_value=True) as opened:
             button.invoke()
             opened.assert_called_once_with(report.resolve().as_uri()+'#time-compensation')
             opened.reset_mock()
@@ -106,7 +106,7 @@ class ManualForceAlignmentUITests(unittest.TestCase):
             self.assertEqual(str(button['state']), 'disabled')
             button.invoke()
             self.app.open_time_compensation_report()
-        with patch('prod_app.webbrowser.open') as opened:
+        with patch('prod_manual_force_alignment.webbrowser.open') as opened:
             with patch.object(self.app,'recipe',return_value=dict(self.entry['recipe'],serial='OTHER')):
                 disabled()
             with patch.dict(self.entry,{'archived':True}):

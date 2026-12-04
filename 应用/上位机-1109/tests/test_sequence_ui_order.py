@@ -34,15 +34,15 @@ class SequenceUiOrderTests(unittest.TestCase):
         from prod_config import load_config
         from prod_recipes import make_recipe
         config=load_config()[0]
-        recipe=make_recipe(config, 'medium', 2, 'order-check', 19.)
+        recipe=make_recipe(config, 'medium', 2, 'order-check', -19.)
         h = NS(sequence=SequenceController(), busy=False, closing=False,
                simulate=True, fault_latched=False, zero_ready=False,
                recipe=lambda:dict(recipe), channel=Variable('0'), config_data=config,
                alignment_flow=NS(round_folder=None), session=None,
                workpiece_ready=Variable(True), bench_connected=Mock(return_value=True), commit_dynamic_speed=Mock(),
                sequence_status=Variable(), sequence_power=Variable(False),
-               sequence_generation=0, sequence_popup=None,
-               sequence_checks={name:[None,None] for name in ORDER},
+               sequence_generation=0, sequence_popup=None, sequence_timers={task: Variable() for task in ORDER},
+               sequence_checks={task: [None,None,None] for task in ORDER},
                _existing_serial_folder=Mock(return_value=None),
                _clear_vector_display=Mock(), _cancel_saved_results_refresh=Mock(), _sequence_prepare_test_firmware=Mock(),
                _sequence_check=Mock(), _sequence_save_state=Mock(), _sequence_render=Mock(),
@@ -68,8 +68,8 @@ class SequenceUiOrderTests(unittest.TestCase):
         h._sequence_fail = Mock()
         return h
 
-    def test_ui_and_controller_share_the_three_experiments(self):
-        self.assertEqual(ORDER,('hall','elec_alignment','phase_hall'))
+    def test_ui_and_controller_share_the_four_experiments(self):
+        self.assertEqual(ORDER,('hall','phase_hall','elec_alignment','thrust_scan'))
         self.assertIs(prod_sequence_ui.ORDER,ORDER)
         self.assertEqual(tuple(TASKS),ORDER)
 
@@ -175,16 +175,16 @@ class SequenceUiOrderTests(unittest.TestCase):
         h._sequence_fail.assert_called_once()
         h._sequence_launch.assert_not_called()
 
-    def test_completed_first_worker_keeps_mechanical_setup_and_advances_to_angle(self):
+    def test_completed_first_worker_keeps_mechanical_setup_and_advances_to_phase_hall(self):
         h=self.running_harness()
         with patch('prod_sequence_ui.result_ready',return_value=(True,'')) as validate:
             SequencePanel._sequence_finished(h,'hall','completed','',h.token,retryable=False)
         validate.assert_called_once()
-        self.assertEqual((h.sequence.current,h.sequence.phase),('elec_alignment','waiting'))
+        self.assertEqual((h.sequence.current,h.sequence.phase),('phase_hall','waiting'))
         self.assertEqual(h.sequence.states['hall'],'done')
         self.assertTrue(h.zero_ready and h.sequence_power.get() and h.workpiece_ready.get())
         h._sequence_invalidate_firmware_check.assert_called_once()
-        h.show_page.assert_called_once_with('elec_alignment')
+        h.show_page.assert_called_once_with('phase_hall')
 
     def test_single_first_worker_does_not_launch_another_experiment(self):
         h=self.running_harness(single=True)
@@ -192,10 +192,11 @@ class SequenceUiOrderTests(unittest.TestCase):
             SequencePanel._sequence_finished(h,'hall','completed','',h.token,retryable=False)
         self.assertEqual(h.sequence.phase,'completed')
         self.assertIsNone(h.sequence.current)
+        self.assertEqual(h.sequence.states['phase_hall'],'pending')
         self.assertEqual(h.sequence.states['elec_alignment'],'pending')
         h._sequence_launch.assert_not_called()
 
-    def test_incomplete_hall_capture_cannot_unlock_electrical_angle(self):
+    def test_incomplete_hall_capture_cannot_unlock_phase_hall(self):
         for result in (None, {'quality_valid':True,'points':[1,2]},
                        {'calibration_schema':'force_peak_vector_v1','complete_scans':[1,2]}):
             with self.subTest(result=result):
@@ -207,22 +208,39 @@ class SequenceUiOrderTests(unittest.TestCase):
                 h.show_page.assert_not_called()
                 h._sequence_launch.assert_not_called()
 
-    def test_resuming_old_phase_three_rejects_uncorrected_force_points(self):
+    def test_elec_alignment_requires_both_hall_lut_and_phase_hall(self):
         h = self.running_harness()
-        h.session.data['measurements']['elec_alignment'] = {
-            'state': 'completed', 'folder': 'vector', 'result': {'thrust_points': [1]*8}}
-        self.assertFalse(SequencePanel._sequence_prior_ready(h, 'phase_hall')[0])
+        h.session.data['measurements']['hall'] = {
+            'state': 'completed', 'folder': 'first', 'result': {'hall_fitted': True}}
+        self.assertFalse(SequencePanel._sequence_prior_ready(h, 'elec_alignment')[0])
+        with patch('prod_sequence_ui.result_ready', return_value=(True, '')):
+            h.session.data['measurements']['phase_hall'] = {
+                'state': 'completed', 'folder': 'second', 'result': {'state': 'completed'}}
+            # Still missing 0.1 mm position_lut in hall result:
+            self.assertFalse(SequencePanel._sequence_prior_ready(h, 'elec_alignment')[0])
+            hall = h.session.data['measurements']['hall']['result']
+            hall['position_lut'] = {'enable': 1, 'count': 11}
+            self.assertFalse(SequencePanel._sequence_prior_ready(h, 'elec_alignment')[0])
+            hall['position_lut'] = {'enable': 1, 'codes': [0] * 11}
+            self.assertEqual(SequencePanel._sequence_prior_ready(h, 'elec_alignment'), (True, ''))
 
-    def test_resumed_hall_only_reuses_recomputed_angle_result(self):
-        for state, expected in [('applied', 'phase_hall'), ('pending', 'elec_alignment')]:
+    def test_resumed_hall_advances_through_completed_phase_hall_to_pending_elec_alignment(self):
+        for state, expected_phase, expected_cur in [
+            ('applied', 'waiting', 'thrust_scan'),
+            ('pending', 'waiting', 'elec_alignment'),
+        ]:
             with self.subTest(state=state):
                 h = self.running_harness()
                 h.sequence_follow_saved = True
+                h.sequence.states['phase_hall'] = 'done'
+                h.session.data['measurements']['phase_hall'] = {
+                    'state': 'completed', 'folder': 'phase', 'result': {'state': 'completed'}}
                 h.session.data['measurements']['elec_alignment'] = {
                     'state': 'completed', 'folder': 'vector', 'result': {'force_compensation': {'state': state}}}
                 with patch('prod_sequence_ui.result_ready', return_value=(True, '')):
                     SequencePanel._sequence_finished(h, 'hall', 'completed', '', h.token)
-                self.assertEqual(h.sequence.current, expected)
+                self.assertEqual(h.sequence.phase, expected_phase)
+                self.assertEqual(h.sequence.current, expected_cur)
 
     def test_previous_attempt_and_stop_fault_cannot_advance(self):
         h=self.running_harness()

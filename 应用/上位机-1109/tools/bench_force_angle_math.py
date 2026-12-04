@@ -23,6 +23,11 @@ DEFAULTS = dict(arrival_mm=.05, point_timeout_s=120., excitation_timeout_s=300.,
     arrival_correction_attempts=3, arrival_correction_limit_mm=.5)
 
 
+def scan_vector_ccr(angle_deg, config):
+    step = 30 if config.get('experiment') == 'thrust_scan' else 45
+    return vector_ccr(angle_deg, config['pwm'], step_deg=step)
+
+
 def validate_config(c, mechanics):
     mechanics.validate()
     if c['node'] not in range(1, 9):
@@ -42,8 +47,10 @@ def validate_config(c, mechanics):
         point_timeout_s=(1, 600), excitation_timeout_s=(2, 1200), dwell_s=(.1, 5),
         current_limit_A=(.05, 2.25), min_current_A=(.01, 1),
         idle_current_max_A=(.005, .1), angle_p2p_deg=(.1, 10), current_drift_pct=(1, 30),
-        min_prominence_N=(.001, 1000), cooldown_s=(.1, 30),
+        min_prominence_N=(.001, 1000), cooldown_s=(0. if c.get('experiment') == 'thrust_scan' else .1, 30),
         freshness_s=(.1, .8), pair_gap_s=(.02, .5), speed_tolerance=(.01, .2))
+    if 'sample_position_tolerance_mm' in c:
+        bounds['sample_position_tolerance_mm'] = (.001, .1)
     if c.get('fit_error_deg') is not None:
         bounds['fit_error_deg'] = (.1, 180)
     if c['temperature_limit_C'] is not None:
@@ -69,13 +76,17 @@ def validate_config(c, mechanics):
     if not 1 <= finite(c['pwm'], '励磁幅值 PWM') <= 3175:
         raise ValueError('力峰扫描 PWM 幅值须为 1..3175，保留采样窗口')
     angles = c['angles_deg']
-    if not isinstance(angles, (list, tuple)) or not 1 <= len(angles) <= 8:
+    if c.get('experiment') == 'thrust_scan':
+        from prod_vector_scan import THRUST_ANGLES
+        if not isinstance(angles, (list, tuple)) or tuple(angles) != THRUST_ANGLES:
+            raise ValueError('推力系数必须依次测量 0、30、60、90°')
+    elif not isinstance(angles, (list, tuple)) or not 1 <= len(angles) <= 8:
         raise ValueError('电矢量列表须含1..8个角度')
     angles = [finite(a, '电矢量角度') for a in angles]
     if len({a % 360 for a in angles}) != len(angles):
         raise ValueError('电矢量角度重复；最多扫描一个360°周期')
     for a in angles:
-        vector_ccr(a, c['pwm'])
+        scan_vector_ccr(a, c)
     for key in ('accel', 'decel'):
         if int(c[key]) != c[key] or not 5 <= c[key] <= 10000:
             raise ValueError('步进加减速度须为5..10000整数')

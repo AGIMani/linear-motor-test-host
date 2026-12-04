@@ -214,8 +214,8 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
                         series, metrics = series_for(pairs, table)
                     if run is ref and series['corrected_mm'] != model['series']['corrected_mm']:
                         raise ValueError('标定档原始帧未复现已保存的位置表曲线')
-                    series['fit_mask'] = [True]*len(pairs)
-                    series['joined'] = [i>0 and p[0]==pairs[i-1][0] and p[4]==pairs[i-1][4]+1 for i,p in enumerate(pairs)]
+                    series.setdefault('fit_mask', [True]*len(pairs))
+                    series.setdefault('joined', [i>0 and p[0]==pairs[i-1][0] and p[4]==pairs[i-1][4]+1 for i,p in enumerate(pairs)])
                     view.update(series=series, metrics=metrics)
                 except _ERRORS as exc:
                     view['reason'] = str(exc)

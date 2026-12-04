@@ -5,18 +5,13 @@ from tkinter import ttk
 
 from prod_config import save_config
 from prod_force_sweep import REFERENCE, SPEEDS
-from prod_dynamic_speed import speed_limits, resolve_speed, force_transport_limits
+from prod_dynamic_speed import resolve_speed, force_transport_limits
 from prod_recipes import production_config
 from prod_force_speed_comparison import collect_runs, line_series, speed_label, speed_palettes
-from prod_dynamic_sampling import load_report, available_speed, require_speed
 from prod_dynamic_route import KEY as START_KEY, LABELS as START_LABELS, start_endpoint, route_label
 
 
 class DynamicSpeedPanel:
-    def _force_sampling_maximum(self):
-        endpoints = self.config_data['bench']['devices']
-        return available_speed(self.config_data['bench']['mechanics'], endpoints, load_report(endpoints))
-
     def _force_speed_endpoint(self):
         return next((item for item in self.config_data['bench'].get('devices', [])
                      if item.get('role') == 'force'), None)
@@ -110,14 +105,11 @@ class DynamicSpeedPanel:
         self.dynamic_speed_apply = self._editable(ttk.Button(
             row, text='应用速度', command=self.apply_dynamic_speed, padding=(10, 3)))
         self.dynamic_speed_apply.pack(side='left')
-        self.dynamic_speed_reference = ttk.Label(row, style='Sub.TLabel', justify='left', wraplength=540)
-        self.dynamic_speed_reference.pack(side='left', padx=10)
         self.dynamic_speed_preview = tk.StringVar()
         self.dynamic_speed_preview_label = ttk.Label(box, textvariable=self.dynamic_speed_preview,
                                                      style='Sub.TLabel', wraplength=720)
         self.dynamic_speed_preview_label.pack(fill='x', pady=(2, 0))
         def resize(event):
-            self.dynamic_speed_reference.configure(wraplength=max(160, event.width-340))
             self.dynamic_speed_preview_label.configure(wraplength=max(180, event.width-12))
         box.bind('<Configure>', resize)
         self.dynamic_speed_var.trace_add('write', lambda *_: self._refresh_dynamic_speed_preview())
@@ -127,29 +119,13 @@ class DynamicSpeedPanel:
         applied = float(production_config(self.config_data)['dynamic_force_speed_mm_s'])
         mechanics = self.config_data['bench']['mechanics']
         try:
-            bounds = speed_limits(mechanics)
-            minimum = bounds['minimum_mm_s']
-            transport = None
-            if self.simulate:
-                maximum = bounds['maximum_mm_s']
-                reference = f'模拟可调范围 {minimum:g}～{maximum:g} mm/s'
-                transport = force_transport_limits(self._force_speed_endpoint())
-                if transport:
-                    reference += f" · 实机串口纯通信理论上限 {transport['theoretical_speed_mm_s']:.2f} mm/s"
-            else:
-                maximum = self._force_sampling_maximum()
-                reference = (f'可调范围 {minimum:g}～{maximum:g} mm/s' if maximum >= minimum
-                             else '当前采样能力不足以测量')
-            self.dynamic_speed_reference.configure(text=reference)
-
             selected = resolve_speed(self.dynamic_speed_var.get(), mechanics)
             actual = selected['actual_mm_s']
             state = '已应用' if selected['requested_mm_s'] == applied else f'待应用（当前 {applied:g} mm/s）'
             warning = ''
+            transport = force_transport_limits(self._force_speed_endpoint()) if self.simulate else None
             if transport and actual > transport['theoretical_speed_mm_s']:
-                warning = f" · 超过串口理论上限 {transport['theoretical_speed_mm_s']:.2f} mm/s，无法每 0.3 mm 完整采样"
-            elif not self.simulate and max(actual, selected['requested_mm_s']) > maximum+1e-9:
-                warning = f' · 超出当前采样上限 {maximum:g} mm/s，请降低速度'
+                warning = f" · 超过实机串口理论上限 {transport['theoretical_speed_mm_s']:.2f} mm/s，无法每 0.3 mm 完整采样"
             self.dynamic_speed_preview_label.configure(foreground='#b3261e' if warning else '#63758b')
             self.dynamic_speed_preview.set(f'单独测量{state} · 指令 {actual:g} mm/s，往返一次。'+warning)
         except (ValueError, TypeError) as exc:
@@ -206,10 +182,6 @@ class DynamicSpeedPanel:
         selected = resolve_speed(self.dynamic_speed_var.get(), self.config_data['bench']['mechanics'])
         speed = selected['requested_mm_s']
         previous = production_config(self.config_data)['dynamic_force_speed_mm_s']
-        # The worker measures current sensor capacity before moving. A past low
-        # estimate must not prevent rechecking an already selected speed.
-        if not self.simulate and speed != previous:
-            require_speed(selected, self._force_sampling_maximum())
         self.config_data.setdefault('production', {})['dynamic_force_speed_mm_s'] = speed
         display = str(speed).removesuffix('.0')
         if self.dynamic_speed_var.get() != display:
