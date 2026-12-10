@@ -140,7 +140,7 @@
     },
     "large_auto_zero_reference_by_motor": {
       "3": 16149.5,
-      "6": 16149.5
+      "6": 16155.5
     },
     "small_thrust_iq_levels_A": [
       0,
@@ -152,7 +152,7 @@
     "auto_zero_reference_requires_confirmation": true,
     "auto_zero_confirmed_nodes": [],
     "medium_auto_zero_reference_by_motor": {
-      "2": 15906.0,
+      "2": 15907.1,
       "5": 15905.36
     },
     "hall_acquisition_mode": "continuous_position_trigger",

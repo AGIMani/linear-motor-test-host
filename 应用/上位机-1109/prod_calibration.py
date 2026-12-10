@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import numpy as np
+from prod_recipes import PRODUCTION_DEFAULTS, PROFILES
 
 NAMES = ('C0_MM', 'C1', 'A2_MM', 'B2_MM', 'A4_MM', 'B4_MM')
 TWO_PI = 2*math.pi
@@ -29,18 +30,41 @@ def _profile_value(profile, key, default=None):
     return getattr(profile, key, default)
 
 
+def hall_motor_profile(*sizes):
+    """Resolve recorded size labels, including shared-node motors, only when they agree."""
+    labels = {str(size).strip().lower().removesuffix(' motor') for size in sizes if size}
+    return next((key for key, spec in PROFILES.items() if labels and labels <= {key, spec['label']}), None)
+
+
 def is_medium_hall_motor(*sizes):
-    # A medium and a small motor can share node 2. Use the recorded specification.
-    labels = [str(size).strip().lower() for size in sizes if size]
-    return bool(labels) and all(label in ('中电机', 'medium', 'medium motor') for label in labels)
+    return hall_motor_profile(*sizes) == 'medium'
+
+
+def check_medium_hall_amplitudes(amplitudes, *sizes):
+    if not is_medium_hall_motor(*sizes):
+        return
+    step = PRODUCTION_DEFAULTS['hall_step_mm']
+    pitch = PROFILES['medium']['pitch_mm']
+    # At a channel's zero crossing, a step that changes it by less than half
+    # an ADC count can quantize to the same code, even at its steepest slope.
+    gain = math.sin(math.tau * step / pitch)
+    weak = [f'{channel} 半峰峰值 {amplitude:g} 个 ADC 计数'
+            for channel, amplitude in zip(('Sin', 'Cos'), amplitudes, strict=True)
+            if amplitude * gain < .5]
+    if weak:
+        raise WeakHallSignalError('，'.join(weak), step)
+
+
+def hall_result_profile(result, recipe=None):
+    recipe = recipe or {}
+    recorded = result.get('recipe') or {}
+    return hall_motor_profile(_profile_value(result.get('profile'), 'motor_size'),
+                              recorded.get('profile'), recorded.get('motor_size'),
+                              recipe.get('profile'), recipe.get('motor_size'))
 
 
 def medium_hall_result(result, recipe=None):
-    recipe = recipe or {}
-    recorded = result.get('recipe') or {}
-    return is_medium_hall_motor(_profile_value(result.get('profile'), 'motor_size'),
-                                recorded.get('profile'), recorded.get('motor_size'),
-                                recipe.get('profile'), recipe.get('motor_size'))
+    return hall_result_profile(result, recipe) == 'medium'
 
 
 def medium_hall_return_note(result, recipe=None):
@@ -428,12 +452,25 @@ def fit_hall(matrix, truth, phases, directions, profile, settings, *, capture_si
 
 
 class HallFitError(ValueError):
-    def __init__(self, error, capture):
+    def __init__(self, error, capture=None):
         super().__init__(str(error))
-        self.capture = capture
+        self.capture = capture if capture is not None else {}
 
 
-def analyze_capture(folder, task, settings):
+class PositionNodeError(HallFitError):
+    """Two adjacent fine Hall knots fail strict ordering in the direction of travel."""
+
+
+class WeakHallSignalError(HallFitError):
+    """A full-stroke Hall channel has insufficient ADC excursion for position sensing."""
+
+    def __init__(self, detail, step_mm):
+        self.summary = f'中电机霍尔信号过弱（{detail}）'
+        super().__init__(f'{self.summary}，无法可靠分辨 {step_mm:g} mm 测点。'
+                         '请核对对应霍尔通道的接线和板端 ADC 输入，恢复后重新走一个完整行程并下发校验。')
+
+
+def analyze_capture(folder, task, settings, *, lut_point_limit=None, size_by_stroke=True):
     folder = Path(folder)
     metadata = json.loads((folder/'config.json').read_text(encoding='utf-8-sig'))
     acquisition_mode = metadata.get('config', {}).get('acquisition_mode')
@@ -487,12 +524,15 @@ def analyze_capture(folder, task, settings):
     try:
         if 'position_datum' in capture_config:
             from prod_position_lut import make_result
-            result = make_result(folder, metadata, profile, settings)
+            result = make_result(folder, metadata, profile, settings, lut_point_limit=lut_point_limit, size_by_stroke=size_by_stroke)
         else:
             matrix, truth, phases, directions = prepare_points(points, samples, profile,
                 float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
                 acquisition_mode=acquisition_mode)
             result = fit_hall(matrix, truth, phases, directions, profile, settings, capture_sizes=capture_sizes)
+    except (PositionNodeError, WeakHallSignalError) as exc:
+        exc.capture = capture
+        raise
     except (ValueError, OSError, KeyError, TypeError) as exc:
         raise HallFitError(exc, capture) from exc
     result.update(capture)

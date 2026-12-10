@@ -10,11 +10,15 @@ import zlib
 
 import numpy as np
 
-from prod_calibration import _allows_partial_cycle, _profile_value, hall_return_limits, is_medium_hall_motor, stats
+from prod_calibration import (PositionNodeError, _profile_value, check_medium_hall_amplitudes,
+                              hall_motor_profile, hall_return_limits, is_medium_hall_motor, stats)
+from prod_recipes import HALL_MIN_TRAVEL_MM
 
 STEP = 0.1
+ZERO_OFFSET_TOLERANCE_MM = 0.2
 MAX_POINTS = 801
-FIRMWARE_MAX_POINTS = 200
+FIRMWARE_MAX_POINTS = 220  # Group 10 carries one signed offset byte per point, including zero.
+LEGACY_DIRECT_MAX_POINTS = 200
 LEGACY_DELTA_MAX_POINTS = 250
 DIRECT_SCHEMA = 'offset_0p1mm_v1'
 DELTA_SCHEMA = 'delta_um_v2'
@@ -91,6 +95,19 @@ delta_table_crc = lut_table_crc
 
 def is_direct_table(table):
     return isinstance(table, dict) and (table.get('schema') == DIRECT_SCHEMA or 'codes' in table)
+
+
+def recorded_lut_point_limit(result):
+    """Recover the capacity used for a saved fit so replay reproduces its table and CRC."""
+    table = result.get('alignment_position_lut') or result.get('position_lut')
+    if 'lut_point_limit' not in result:
+        if is_direct_table(table) and len(table.get('codes', ())) <= LEGACY_DIRECT_MAX_POINTS:
+            return LEGACY_DIRECT_MAX_POINTS
+        return FIRMWARE_MAX_POINTS
+    limit = result['lut_point_limit']
+    if type(limit) is not int or limit not in (LEGACY_DIRECT_MAX_POINTS, FIRMWARE_MAX_POINTS):
+        raise ValueError('保存的位置查表点数上限无效')
+    return limit
 
 
 def is_delta_table(table):
@@ -469,7 +486,7 @@ def _pair_segment(folder, cfg, direction, start, end, current_limit, adc):
         yield (direction, raw, truth, t, int(row['seq']))
 
 
-def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None):
+def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None, current_segments=None, segment_starts=None):
     if simulated:
         rows = list(_rows(folder/'position_lut_samples.csv'))
         if adc is not None and all(r.get('sin_raw') and r.get('cos_raw') for r in rows):
@@ -479,18 +496,25 @@ def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None):
     pairs = []
     previous = folder/'previous_capture'
     parts = sorted(previous.glob('segment_*'), key=lambda p: int(p.name.split('_')[-1])) if previous.exists() else []
-    committed = list(_rows(folder/'hall_step_points.csv'))
+    committed = list(_rows(folder/'hall_step_points.csv')) if parts else []
     for part in [*parts, folder]:
         local = _read(part/'config.json')
         conf = local['config']
         if any(conf.get(k) != cfg.get(k) for k in ('position_datum', 'position_zero_rad', 'coordinate_sign',
                                                    'scale_reference_mm', 'can_motor_id')):
             raise ValueError('续测原始段的磁栅或板端零点不一致')
-        if not (part/'segments.json').is_file():
-            if part == folder: raise ValueError('缺少连续测量行程记录')
+        if part == folder and current_segments is not None:
+            segments = current_segments
+        elif (part/'segments.json').is_file():
+            segments = _read(part/'segments.json')
+        elif part == folder:
+            raise ValueError('缺少连续测量行程记录')
+        else:
             continue
-        for seg in _read(part/'segments.json'):
+        for seg in segments:
             direction = seg['direction']
+            if current_segments is not None and direction != 'outbound':
+                continue
             start = seg['start_mono_s']
             end = seg.get('continuous_end_mono_s') or seg.get('end_mono_s')
             if part != folder:
@@ -499,7 +523,11 @@ def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None):
                 if not retained: continue
                 end = min(end, max(retained)) if end is not None else max(retained)
             if end is None: raise ValueError('连续测量缺少本次行程的结束时间')
+            first = len(pairs)
             pairs.extend(_pair_segment(part, cfg, direction, start, end, current_limit, adc))
+            if segment_starts is not None and 0 < first < len(pairs):
+                if pairs[first-1][0] == direction == 'outbound':
+                    segment_starts.add(first)
     return pairs
 
 
@@ -564,24 +592,154 @@ def position_series(pairs, estimate):
     return result, metrics
 
 
-class _FoldedPosition(ValueError):
-    pass
+def hall_error_plot_data(result, *, series=None, metrics=None):
+    """Use the same retained measurements for both error curves and their statistics."""
+    series = (result.get('series') or {}) if series is None else series
+    metrics = (result.get('metrics') or {}) if metrics is None else metrics
+    table = result.get('alignment_position_lut') or result.get('position_lut') or {}
+    scope = table.get('alignment_range')
+    if not scope or not series:
+        return series, metrics
+    lo, hi = sorted(scope['stroke_mm'])
+    x, raw, corrected_pos = (np.asarray(series[k], dtype=float) for k in ('position_mm', 'raw_mm', 'corrected_mm'))
+    keep = (lo <= x) & (x <= hi) & np.isfinite(raw) & np.isfinite(corrected_pos)
+    keep &= np.asarray(series.get('fit_mask', True), dtype=bool)
+    indices = np.flatnonzero(keep)
+    clipped = {k: [series[k][i] for i in indices] for k in
+               ('direction', 'position_mm', 'raw_mm', 'corrected_mm', 'hall_seq') if k in series}
+    joined = series.get('joined')
+    seq = series.get('hall_seq')
+    legs = np.asarray(series['direction'])
+    clipped['joined'] = [bool(j and i == indices[j-1] + 1 and legs[i] == legs[i-1]
+                              and (joined is None or joined[i])
+                              and (seq is None or seq[i] == seq[i-1]+1)) for j, i in enumerate(indices)]
+    clipped['fit_mask'] = [True] * len(indices)
+    errors = {}
+    for leg, key in (('outbound', 'outbound'), ('return', 'return_validation')):
+        mask = keep & (legs == leg)
+        if mask.any():
+            errors[key] = dict(before=stats(raw[mask]-x[mask]), after=stats(corrected_pos[mask]-x[mask]))
+    return clipped, errors
 
 
-def _build_outbound_lut(pairs, indices, direction_sign, rail_end_fold):
+def _node_faults(offsets, direction_sign):
+    # Check integer micrometre nodes before quantizing to the group 10 wire codes.
+    nodes = {i: 100 * i + round(1000 * offset) for i, offset in offsets.items()}
+    faults = []
+    for i in sorted(nodes, reverse=direction_sign < 0):
+        j = i + direction_sign
+        if j in nodes and direction_sign * (nodes[j] - nodes[i]) <= 0:
+            faults.append((i, j, nodes[i], nodes[j]))
+    return faults
+
+
+def _center_offsets(pairs, indices, targets, direction_sign, segment_starts):
+    """Estimate truth minus bin center from outbound frames in acquisition order."""
+    raw, truth, times, seq = map(np.asarray, zip(*(pairs[i][1:] for i in indices)))
+    travel = direction_sign * raw
+    joined = (np.diff(indices) == 1) & (np.diff(seq) == 1) & (np.diff(times) > 0)
+    if segment_starts:
+        joined &= ~np.isin(indices[1:], list(segment_starts))
+
+    offsets = {}
+    for i in targets:
+        center = i / 10
+        # Real telemetry stores the Hall position as float32. Simulated rows may be decimal.
+        exact = np.flatnonzero((raw == center) | (raw == float(np.float32(center))))
+        if exact.size:
+            offsets[i] = float(truth[exact[0]]) - center
+            continue
+        target = direction_sign * center
+        crossings = np.flatnonzero(joined & (travel[:-1] < target) & (target < travel[1:]))
+        if crossings.size:
+            left = crossings[0]
+            right = left + 1
+            weight = (center - raw[left]) / (raw[right] - raw[left])
+            offsets[i] = float(truth[left] + weight * (truth[right] - truth[left])) - center
+    return offsets
+
+
+def center_repair_note(indices):
+    centers = '、'.join(f'{i / 10:.1f}' for i in indices)
+    return f'霍尔档位 {centers} mm 已用中心法重算，整表节点复查通过'
+
+
+def _outbound_knots(pairs, indices, direction_sign, segment_starts=()):
     buckets = {}
     for idx in indices:
         _, raw, truth, _, _ = pairs[idx]
         buckets.setdefault(math.floor(raw * 10 + 0.5), []).append(truth - raw)
-    if not buckets or 0 not in buckets or abs(float(np.median(buckets[0]))) > STEP:
+    offsets = {i: float(np.median(values)) for i, values in buckets.items()}
+    if 0 not in offsets or abs(offsets[0]) > ZERO_OFFSET_TOLERANCE_MM:
         raise ValueError('去程未覆盖同一个板端和磁栅零点，请回到工件零点重新设零')
-    if rail_end_fold:
-        raise _FoldedPosition("行程末端的原始霍尔位置回折")
-    # The fine scalar table must be single-valued before any quantization for Flash.
-    medians_um = {i: 0 if i == 0 else round(1000 * float(np.median(values))) for i, values in buckets.items()}
-    if any(medians_um[i+1] - q <= -100 for i, q in medians_um.items() if i+1 in medians_um):
-        raise _FoldedPosition('一维霍尔位置表回折')
-    max_step = max(k for k in range(FIRMWARE_MAX_POINTS) if direction_sign * k in buckets)
+    offsets[0] = 0.0
+    faults = _node_faults(offsets, direction_sign)
+    if not faults:
+        return buckets, offsets, []
+
+    # Repair the union of the original faulty pairs once. The board zero stays anchored.
+    targets = sorted({i for pair in faults for i in pair[:2] if i != 0}, reverse=direction_sign < 0)
+    centers = _center_offsets(pairs, indices, targets, direction_sign, segment_starts)
+    offsets.update(centers)
+    remaining = _node_faults(offsets, direction_sign)
+    missing = [i for i in targets if i not in centers]
+    if remaining or missing:
+        if remaining:
+            i, j, first, second = remaining[0]
+            stage = '中心法整表复查'
+        else:
+            i, j, first, second = next(pair for pair in faults if any(k in missing for k in pair[:2]))
+            stage = '中位数初检'
+        delta = second - first
+        kind = '持平' if delta == 0 else '回折'
+        change = f'{delta:+d}' if delta else '0'
+        reason = (f'{stage}：霍尔位置表节点{kind}，霍尔档位 {i/10:.1f} → {j/10:.1f} mm，'
+                  f'节点磁栅坐标 {first/1000:.3f} → {second/1000:.3f} mm，变化 {change} μm')
+        if missing:
+            labels = '、'.join(f'{k/10:.1f}' for k in missing)
+            reason += f'。{labels} mm 档缺少中心实测帧或同段连续跨中心帧，无法完成中心法复查'
+        raise PositionNodeError(reason)
+    return buckets, offsets, targets
+
+
+def _outbound_indices(pairs, adc, cfg, motor_size=None):
+    indices = [i for i, row in enumerate(pairs) if row[0] == 'outbound']
+    if not indices:
+        raise ValueError('缺少去程霍尔与磁栅同步采样，请检查采集记录')
+    sizes = (cfg.get('motor_size'), cfg.get('source_motor_size'), motor_size)
+    if is_medium_hall_motor(*sizes):
+        saved = cfg.get('hall_parameters')
+        if saved is not None:
+            check_medium_hall_amplitudes(saved[2:], *sizes)
+        # A partial stroke can legitimately show little variation on one channel.
+        # Use only a full outbound stroke, allowing one LUT bin at each endpoint.
+        travel = [pairs[i][2] for i in indices]
+        if adc and max(travel) - min(travel) >= HALL_MIN_TRAVEL_MM['medium'] - 2*STEP:
+            amplitudes = np.ptp(np.asarray(adc, dtype=float)[indices], axis=0) / 2
+            check_medium_hall_amplitudes(amplitudes, *sizes)
+    return indices
+
+
+def check_outbound_nodes(folder, cfg, current_limit, *, segments=None, simulated=False):
+    """Check a finished outbound leg, including any retained raw capture segments."""
+    adc, segment_starts = [], set()
+    pairs = measured_pairs(folder, cfg, current_limit, simulated, adc=adc, current_segments=segments,
+                           segment_starts=segment_starts)
+    outbound = _outbound_indices(pairs, adc, cfg)
+    _, _, repaired = _outbound_knots(pairs, outbound, -1 if cfg['end_mm'] < 0 else 1, segment_starts)
+    return repaired
+
+
+def _stroke_point_count(cfg):
+    end = float(cfg['end_mm'])
+    if cfg['start_mm'] != 0 or not math.isfinite(end) or end == 0:
+        raise ValueError('位置查表需要从工件零点起测的有效行程')
+    # Include zero and the first 0.1 mm knot covering a fractional endpoint.
+    return 1 + math.ceil(round(abs(end) / STEP, 9))
+
+
+def _build_outbound_lut(buckets, offsets_mm, direction_sign, point_limit):
+    max_step = max(direction_sign * i for i in buckets if 0 <= direction_sign * i < point_limit)
     for k in range(max_step + 1):
         grid_idx = direction_sign * k
         if grid_idx not in buckets:
@@ -594,22 +752,24 @@ def _build_outbound_lut(pairs, indices, direction_sign, rail_end_fold):
     counts = [len(buckets[0])]
     for k in range(1, max_step + 1):
         idx = direction_sign * k
-        samples = buckets[idx]
-        fine_um = medians_um[idx]
-        med_diff_mm = float(np.median(samples))
+        offset = offsets_mm[idx]
+        fine_um = round(1000 * offset)
         if not -32768 <= fine_um <= 32767:
-            raise ValueError(f'第 {k} 档精细补偿差值 {med_diff_mm:+.3f} mm 超出 int16 微米范围')
-        code = int(round(med_diff_mm / STEP))
+            raise ValueError(f'第 {k} 档精细补偿差值 {offset:+.3f} mm 超出 int16 微米范围')
+        code = int(round(offset / STEP))
         if not -128 <= code <= 127:
-            raise ValueError(f'第 {k} 档补偿差值 {med_diff_mm:+.3f} mm 超出 int8 0.1 mm/码范围 [-12.8, +12.7] mm')
+            raise ValueError(f'第 {k} 档补偿差值 {offset:+.3f} mm 超出 int8 0.1 mm/码范围 [-12.8, +12.7] mm')
         codes.append(code)
         fine_offsets.append(fine_um)
-        counts.append(len(samples))
+        counts.append(len(buckets[idx]))
     return codes, fine_offsets, counts, max_step
 
 
-def alignment_prefix_table(pairs, cfg, arrival_mm):
+def alignment_prefix_table(pairs, cfg, arrival_mm, *, return_limits=(None, None), segment_starts=(),
+                           point_limit=FIRMWARE_MAX_POINTS, size_by_stroke=True):
     """Fit a Group 10 table only on the common monotone prefix of the two measured legs."""
+    if size_by_stroke:
+        point_limit = min(point_limit, _stroke_point_count(cfg))
     start, end = cfg['start_mm'], cfg['end_mm']
     if start != 0 or not math.isfinite(end) or end == 0:
         raise ValueError('局部板表需要从工件零点起测的有效行程')
@@ -620,6 +780,7 @@ def alignment_prefix_table(pairs, cfg, arrival_mm):
     raw = sign * np.asarray(board, dtype=float)
     if raw.shape != ruler.shape or not np.all(np.isfinite(raw)) or not np.all(np.isfinite(ruler)):
         raise ValueError('缺少与磁栅同步的有限板端位置')
+    _outbound_knots(pairs, np.flatnonzero(legs == 'outbound'), sign, segment_starts)
     bins = np.floor(ruler / STEP + .5).astype(int)
     stops = []
     fold_found = False
@@ -649,17 +810,13 @@ def alignment_prefix_table(pairs, cfg, arrival_mm):
             last = int(index)
         stops.append(last)
     last = min(stops)
-    # The inverse fit in board-raw bins can fold even when the ruler-bin medians
-    # stay ordered. Remove measured end bins until both representations agree.
+    # Only a physical end fold may limit the range. Fine node errors are fatal.
     while last >= 1:
         outbound = np.flatnonzero((legs == 'outbound') & (bins <= last))
-        try:
-            codes, fine, counts, max_step = _build_outbound_lut(pairs, outbound, sign, False)
-        except _FoldedPosition:
-            pass
-        else:
-            if np.all(1 + sign * np.diff(codes) >= 0):
-                break
+        buckets, offsets, _ = _outbound_knots(pairs, outbound, sign, segment_starts)
+        codes, fine, counts, max_step = _build_outbound_lut(buckets, offsets, sign, point_limit)
+        if np.all(1 + sign * np.diff(codes) >= 0):
+            break
         fold_found = True
         last -= 1
     else:
@@ -686,8 +843,15 @@ def alignment_prefix_table(pairs, cfg, arrival_mm):
     if not returning.any() or np.max(ruler[returning]) < stop - STEP:
         raise ValueError('局部板表缺少独立回程验证数据')
     residual = corrected_wire(table, sign * raw[returning]) - sign * ruler[returning]
+    error = stats(residual)
+    for key, limit in zip(('rmse_mm', 'max_abs_mm'), return_limits, strict=True):
+        if limit is not None:
+            if not math.isfinite(float(limit)) or float(limit) <= 0:
+                raise ValueError('回程验收门限无效')
+            if error[key] > float(limit):
+                raise ValueError(f'回折前板表回程验证超过门限 {key}（{error[key]:.4f} mm）')
     table['alignment_range'] = dict(stroke_mm=[start, sign * stop], requested_stroke_mm=[start, end],
-                                   return_points=int(returning.sum()), return_error=stats(residual))
+                                   return_points=int(returning.sum()), return_error=error)
     return table
 
 
@@ -697,7 +861,9 @@ def alignment_stroke(recipe, receipt):
     if scope is None:
         return requested
     stroke = scope.get('stroke_mm', []) if isinstance(scope, dict) else []
-    if (not is_medium_hall_motor(recipe.get('profile'), recipe.get('motor_size'))
+    profile = hall_motor_profile(recipe.get('profile'), recipe.get('motor_size'))
+    # Before size was recorded, scoped receipts could only be issued for medium motors.
+    if (profile is None or receipt.get('profile', 'medium') != profile
             or receipt.get('verified') is not True or receipt.get('node') != recipe['motor_id']
             or receipt.get('serial') != recipe['serial'] or not isinstance(scope, dict)
             or scope.get('requested_stroke_mm') != requested or not requested[1]
@@ -707,11 +873,11 @@ def alignment_stroke(recipe, receipt):
     return stroke
 
 
-def _dual_channel_result(pairs, adc, cfg, profile, settings, sizes):
+def _dual_channel_result(pairs, adc, cfg, profile, settings, sizes, *, retained_prefix=False):
     if len(adc) != len(pairs):
         raise ValueError('板端位置表回折，缺少同步的双通道原始 ADC，无法重算上位机位置')
     from prod_hall_adc_path import fit_path, position_from_adc, validation_limits
-    path = fit_path(pairs, adc, cfg, motor_size=_profile_value(profile, 'motor_size'))
+    path = fit_path(pairs, adc, cfg, motor_size=_profile_value(profile, 'motor_size'), retained_prefix=retained_prefix)
     series, metrics = position_series(pairs, position_from_adc(path, adc))
     series['adc'] = [list(reading) for reading in adc]
     rmse_limit, max_limit = validation_limits(settings, *sizes)
@@ -737,10 +903,15 @@ def _dual_channel_result(pairs, adc, cfg, profile, settings, sizes):
                 outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'))
 
 
-def _medium_folded_result(pairs, adc, cfg, profile, settings, sizes):
+def _folded_result(pairs, adc, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke):
     from prod_kb_sweep import SWEEP_ARRIVAL_MM
+    if len(adc) != len(pairs):
+        raise ValueError('板端位置表回折，缺少同步的双通道原始 ADC，无法核验保留区间')
     try:
-        table = alignment_prefix_table(pairs, cfg, SWEEP_ARRIVAL_MM)
+        table = alignment_prefix_table(pairs, cfg, SWEEP_ARRIVAL_MM, return_limits=hall_return_limits(settings, *sizes),
+                                       segment_starts=segment_starts, point_limit=point_limit, size_by_stroke=size_by_stroke)
+    except PositionNodeError:
+        raise
     except ValueError as exc:
         result = _dual_channel_result(pairs, adc, cfg, profile, settings, sizes)
         result['notes'].append(MISSING_PREFIX_NOTE+str(exc))
@@ -750,122 +921,144 @@ def _medium_folded_result(pairs, adc, cfg, profile, settings, sizes):
     except ValueError:
         # A crossing beyond the retained endpoint need not invalidate the measured prefix.
         # Check the actual two-channel frames within that prefix before accepting it.
-        from prod_hall_adc_path import fit_path, position_from_adc
         start, end = table['alignment_range']['stroke_mm']
         sign = 1 if end > start else -1
         usable = [i for i, row in enumerate(pairs) if -STEP <= sign * row[2] <= abs(end)]
         retained = [pairs[i] for i in usable]
         readings = [adc[i] for i in usable]
-        path = fit_path(retained, readings, cfg, motor_size=_profile_value(profile, 'motor_size'))
-        position_from_adc(path, readings)
+        checked = _dual_channel_result(retained, readings, dict(cfg, end_mm=end), profile, settings, sizes,
+                                       retained_prefix=True)
         series, metrics = series_for(retained, table)
         return dict(position_lut=table, series=series, metrics=metrics, profile=profile,
-                    model='中电机回折前实测区间的一维位置表', fit='去程制表，回程独立验证，有效范围内计算误差',
-                    quality_valid=True, limits_configured=False, notes=[],
+                    model='回折前实测区间的一维位置表', fit='去程制表，回程独立验证，有效范围内计算误差',
+                    quality_valid=True, limits_configured=checked['limits_configured'], notes=[],
                     outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'))
     result['alignment_position_lut'] = table
     return result
 
 
-def make_result(folder, metadata, profile, settings):
+def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, size_by_stroke=True):
+    point_limit = FIRMWARE_MAX_POINTS if lut_point_limit is None else lut_point_limit
     cfg = metadata['config']
+    sizing = dict(lut_point_limit=point_limit)
+    if size_by_stroke:
+        sizing['lut_requested_points'] = _stroke_point_count(cfg)
     sizes = (cfg.get('motor_size'), cfg.get('source_motor_size'), _profile_value(profile, 'motor_size'))
     if isinstance(profile, dict) and not profile.get('motor_size') and is_medium_hall_motor(*sizes):
         profile = dict(profile, motor_size='中电机')
-    adc = []
-    pairs = measured_pairs(folder, cfg, float(settings['passive_current_limit_counts']), metadata.get('simulated', False), adc=adc)
+    adc, segment_starts = [], set()
+    pairs = measured_pairs(folder, cfg, float(settings['passive_current_limit_counts']), metadata.get('simulated', False),
+                           adc=adc, segment_starts=segment_starts)
     origin = cfg['position_datum']
     if origin >> 16 != TAG >> 16 or not pairs:
         raise ValueError('请在工件起点重算并保存板端霍尔零点后重新采集')
     direction_sign = -1 if float(cfg['end_mm']) < 0 else 1
     enable = 1 if direction_sign < 0 else 2
-    partial_allowed = _allows_partial_cycle(profile)
+    out_indices = _outbound_indices(pairs, adc, cfg, _profile_value(profile, 'motor_size'))
 
-    out_indices = [i for i, p in enumerate(pairs) if p[0] == 'outbound']
-    if not out_indices:
-        raise ValueError('去程未覆盖同一个板端和磁栅零点，请回到工件零点重新设零')
-
-    out_prog = [direction_sign * pairs[i][1] for i in out_indices]
-    peak_pos = int(np.argmax(out_prog))
-    peak_prog = out_prog[peak_pos]
-    tail_min_prog = min(out_prog[peak_pos:])
-    rail_end_fold = partial_allowed and peak_prog - tail_min_prog > 0.05
-    medium = is_medium_hall_motor(*sizes)
-    if medium and not rail_end_fold:
-        # Examine both traversals in ruler order; do not treat a single noisy frame as a fold.
-        for leg in ('outbound', 'return'):
-            groups = {}
-            for direction, raw, truth, _, _ in pairs:
-                if direction == leg:
-                    index = math.floor(direction_sign * truth / STEP + .5)
-                    groups.setdefault(index, []).append(direction_sign * raw)
-            medians = np.array([np.median(groups[i]) for i in sorted(groups)])
-            if len(medians) and np.any(np.maximum.accumulate(medians) - medians > STEP/2):
-                rail_end_fold = True
-                break
-    try:
-        codes, fine_offsets, counts, max_step = _build_outbound_lut(pairs, out_indices, direction_sign, rail_end_fold)
-    except _FoldedPosition:
-        if medium and len(adc) == len(pairs):
-            return _medium_folded_result(pairs, adc, cfg, profile, settings, sizes)
-        return _dual_channel_result(pairs, adc, cfg, profile, settings, sizes)
-
-    # Extend edge knot up to the 200-point limit so stroke-end turnaround samples
-    # (e.g. raw=-19.85 mm at truth=-19.0 mm) stay inside the LUT rather than dropping to 0.
-    max_abs_raw = max((direction_sign * p[1] for p in pairs), default=0.0)
-    needed_step = min(FIRMWARE_MAX_POINTS - 1, max(max_step, math.ceil(max_abs_raw * 10.0 - 1e-9)))
-    while len(codes) - 1 < needed_step:
-        codes.append(codes[-1])
-        fine_offsets.append(fine_offsets[-1])
-        counts.append(0)
-
-    table = _build_direct_table(
-        enable, codes,
-        zero_rad=float(cfg['position_zero_rad']),
-        datum=origin,
-        outbound_counts=counts,
-        fine_offset_um=fine_offsets,
-    )
-    if not valid_table(table):
-        raise ValueError('生成的 0.1 mm/码 位置补偿表校验未通过，请检查零点与原始配对')
-
-    series, metrics = series_for(pairs, table)
-    raw_arr = np.asarray(series['raw_mm'], dtype=float)
-    truth_arr = np.asarray(series['position_mm'], dtype=float)
-    legs_arr = np.asarray(series['direction'])
-    in_lut_arr = in_table_mask(table, raw_arr)
-    inside_arr = np.asarray(series['fit_mask'], dtype=bool)
-    wire_est = corrected_wire(table, raw_arr)
-    firmware_lut_metrics = {}
-    for leg, name in (('outbound', 'outbound'), ('return', 'return_validation')):
-        m = legs_arr == leg
-        am = m & inside_arr
-        if not np.any(am):
-            am = m
-        firmware_lut_metrics[name] = dict(
-            before=stats(raw_arr[m] - truth_arr[m]),
-            after=stats(wire_est[am] - truth_arr[am]),
-        )
+    # Use ruler order on both legs, including captures that start at the far end.
+    rail_end_fold = False
+    for leg in ('outbound', 'return'):
+        groups = {}
+        for direction, raw, truth, _, _ in pairs:
+            if direction == leg:
+                index = math.floor(direction_sign * truth / STEP + .5)
+                groups.setdefault(index, []).append(direction_sign * raw)
+        medians = np.array([np.median(groups[i]) for i in sorted(groups)])
+        if medians.size and np.any(np.maximum.accumulate(medians) - medians > STEP/2):
+            rail_end_fold = True
+            break
+    buckets, offsets, repaired = _outbound_knots(pairs, out_indices, direction_sign, segment_starts)
+    if rail_end_fold:
+        result = _folded_result(pairs, adc, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke)
+        result.update(sizing)
+        if segment_starts and result.get('host_adc_path'):
+            result['series']['hall_segment_starts'] = sorted(segment_starts)
+        return result
+    grid_count = sizing.get('lut_requested_points', point_limit)
+    codes, fine_offsets, counts, max_step = _build_outbound_lut(buckets, offsets, direction_sign, grid_count)
+    if not size_by_stroke:
+        # Reproduce the grid and CRC of results saved before stroke-based sizing.
+        max_raw = max(direction_sign * p[1] for p in pairs)
+        grid_count = 1 + min(point_limit - 1, max(max_step, math.ceil(max_raw * 10.0 - 1e-9)))
     issues = []
     far_end = cfg['end_mm']
     end_tol = max(STEP, float(cfg.get('step_mm') or STEP))
     for leg in ('outbound', 'return'):
         truth = [p[2] for p in pairs if p[0] == leg]
-        if any(min(abs(x-end) for x in truth) > end_tol for end in (cfg['start_mm'], far_end)):
+        if not truth or any(min(abs(x-end) for x in truth) > end_tol for end in (cfg['start_mm'], far_end)):
             issues.append('同步采样未覆盖端点附近的完整行程：'+leg)
-    out_of_lut = int(np.sum(~in_lut_arr))
-    if out_of_lut:
-        issues.append(f'有 {out_of_lut} 个采样点超出 200 点（19.9 mm）0x0A 查表范围，曲线与修正后统计已排除表外段')
+    tail = grid_count - len(codes)
+    if size_by_stroke and tail and issues:
+        # A short Hall range can have a valid endpoint offset only after the ruler reached the stroke.
+        raise ValueError('、'.join(issues))
+    codes.extend([codes[-1]] * tail)
+    fine_offsets.extend([fine_offsets[-1]] * tail)
+    counts.extend([0] * tail)
+
+    table = _build_direct_table(
+        enable, codes[:point_limit],
+        zero_rad=float(cfg['position_zero_rad']),
+        datum=origin,
+        outbound_counts=counts[:point_limit],
+        fine_offset_um=fine_offsets[:point_limit],
+    )
+    if not valid_table(table):
+        raise ValueError('生成的 0.1 mm/码 位置补偿表校验未通过，请检查零点与原始配对')
+
+    local_table = table
+    if grid_count > point_limit:
+        local_table = dict(enable=enable, step_mm=STEP, count=grid_count, codes=codes,
+                           fine_offset_um=fine_offsets, outbound_counts=counts)
+    series, metrics = series_for(pairs, local_table)
+    raw_arr = np.asarray(series['raw_mm'], dtype=float)
+    truth_arr = np.asarray(series['position_mm'], dtype=float)
+    legs_arr = np.asarray(series['direction'])
+    in_lut_arr = in_table_mask(table, raw_arr)
+    wire_est = corrected_wire(table, raw_arr)
+    firmware_lut_metrics = {}
+    for leg, name in (('outbound', 'outbound'), ('return', 'return_validation')):
+        m = legs_arr == leg
+        am = m & in_lut_arr
+        if not np.any(am):
+            if size_by_stroke:
+                raise ValueError(f'组 10 有效范围内缺少同步实测：{leg}')
+            am = m
+        firmware_lut_metrics[name] = dict(
+            before=stats(raw_arr[m] - truth_arr[m]),
+            after=stats(wire_est[am] - truth_arr[am]),
+        )
+    notes = []
+    if size_by_stroke:
+        if tail:
+            notes.append(f'末端 {tail} 个霍尔档无去程实测帧，沿用最后一个实测档的补偿值')
+        if grid_count > point_limit:
+            notes.append(f'本地位置表 {grid_count} 点，组 10 取从零点开始的前 {point_limit} 点，'
+                         f'原始霍尔位置 0 至 {knot_raw_mm(table, point_limit - 1):g} mm')
+        wrong_side = int(np.sum(direction_sign * raw_arr < 0))
+        if wrong_side:
+            issues.append(f'有 {wrong_side} 个原始霍尔采样点越过零点，落在设定行程的反方向')
+        past_end = int(np.sum(direction_sign * raw_arr * 10 > grid_count - 1))
+        if past_end:
+            notes.append(f'有 {past_end} 个原始霍尔采样点超过设定行程的末档，已从表内修正统计中排除')
+    elif (out_of_lut := int(np.sum(~in_lut_arr))):
+        last_raw = knot_raw_mm(table, table['count'] - 1)
+        issues.append(f"有 {out_of_lut} 个采样点超出本次组 10 位置查表范围（{table['count']} 点，"
+                      f"原始霍尔位置 0 至 {last_raw:g} mm），曲线与修正后统计已排除表外段")
     limits = hall_return_limits(settings, *sizes)
     for key, limit in zip(('rmse_mm','max_abs_mm'), limits):
         if limit is not None:
             if not math.isfinite(float(limit)) or limit <= 0: raise ValueError('回程验收门限无效')
             if metrics['return_validation']['after'][key] > limit: issues.append('回程验证超过门限 '+key)
-    payload = dict(position_lut=table, series=series, metrics=metrics,
+    payload = dict(position_lut=table, **sizing, series=series, metrics=metrics,
                    firmware_lut_metrics=firmware_lut_metrics, profile=profile,
                    model='测试结果采用 0.1 mm 分档 1 um 精细差值线性插值展示；下发 Flash 组 0x0A 采用 0.1 mm/码 int8 编码（每点 1 B）',
                    quality_valid=not issues,
-                   limits_configured=all(x is not None for x in limits), notes=issues,
+                   limits_configured=all(x is not None for x in limits), notes=issues + notes,
                    outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'),
                    fit='同一工件零点；去程按 0.1 mm 分档保留 1 um 精细差值用于结果展示与回程验证，同时量化为 0.1 mm/码 int8 下发板端 Flash')
+    if local_table is not table:
+        payload['full_position_lut'] = local_table
+    if repaired:
+        payload['fit'] += '。' + center_repair_note(repaired)
     return payload

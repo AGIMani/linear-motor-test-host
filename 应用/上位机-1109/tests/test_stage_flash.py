@@ -91,26 +91,36 @@ class StageFlashTests(unittest.TestCase):
             write.assert_not_called()
             read.assert_not_called()
 
-    def test_folded_medium_uses_the_same_limited_table_on_retry_and_for_following_motion(self):
+    def test_folded_hall_uses_the_same_limited_table_on_retry_and_for_following_motion(self):
+        for profile, size, node, travel, pitch in (
+                ('large', '大电机', 3, -19., 13.), ('medium', '中电机', 2, -16.95, 17.),
+                ('small', '小电机', 2, -12.4, 12.4)):
+            for ambiguous in (False, True):
+                with self.subTest(profile=profile, ambiguous=ambiguous):
+                    self._check_folded_hall(profile, size, node, travel, pitch, ambiguous)
+
+    def _check_folded_hall(self, profile, size, node, travel, pitch, ambiguous):
+        from threading import Event
         from prod_calibration import analyze_capture
         from prod_config import load_config
-        from prod_kb_sweep import kb_sweep_config
+        from prod_kb_sweep import kb_sweep_config, run_kb_b_sweep
+        from prod_sequence import result_ready
         from prod_vector_scan import vector_scan_config
         from test_hall_adc_path import AdcPathTests
 
-        self.recipe.update(serial='中1', profile='medium', motor_size='中电机', motor_id=2,
-                           end_mm=-20., nominal_pitch_mm=17.)
+        self.recipe.update(serial='FOLD-TEST', profile=profile, motor_size=size, motor_id=node,
+                           end_mm=travel, nominal_pitch_mm=pitch)
         self.recipe['settings']['passive_current_limit_counts'] = 30
         self.session.simulate = True
-        self.session.data.update(serial='中1', recipe=self.recipe, simulated=True)
+        self.session.data.update(serial=self.recipe['serial'], recipe=self.recipe, simulated=True)
         with tempfile.TemporaryDirectory() as folder:
             self.session.folder = Path(folder)
             raw = self.session.folder/'hall'/'原始数据'
             raw.mkdir(parents=True)
-            meta = AdcPathTests().make_capture(raw, sign=-1)
-            meta['config'].update(can_motor_id=2, motor_size='中电机', end_mm=-20.,
+            meta = AdcPathTests().make_capture(raw, sign=-1, ambiguous=ambiguous)
+            meta['config'].update(can_motor_id=node, motor_size=size, end_mm=travel,
                                   position_zero_rad=0., position_datum=self.table['datum'])
-            meta['hall_position'] = {'profile': {'motor_size': '中电机'}}
+            meta['hall_position'] = {'profile': {'motor_size': size}}
             (raw/'config.json').write_text(json.dumps(meta), encoding='utf8')
             (raw/'result.json').write_text('{"state":"completed","planned_points":2}', encoding='utf8')
             (raw/'hall_step_points.csv').write_text(
@@ -127,7 +137,7 @@ class StageFlashTests(unittest.TestCase):
                     writer.writerows(rows)
             for row in rows:
                 for key in ('raw_mm', 'truth_mm'):
-                    row[key] = 10*float(row[key])
+                    row[key] = abs(travel)/2 * float(row[key])
             write_samples()
             hall = analyze_capture(raw, 'hall', self.recipe['settings'])
             hall.update(hall_fitted=True, recipe=self.recipe, simulated=True)
@@ -136,20 +146,37 @@ class StageFlashTests(unittest.TestCase):
             zero = dict(datum=self.table['datum'], zero_rad=0., from_flash=1)
             def gate(stage):
                 return verify_stage(stage, self.session, self.recipe, can=None, simulated_flash=flash, zero_receipt=zero)
+            phase = gate('phase_hall')
+            self.assertIn('position_lut_group10' if ambiguous else 'phase_hall_scale_reference', phase)
             proof = gate('elec_alignment')
-            self.assertFalse(proof['position_lut_group10']['reused'])
+            self.assertEqual(proof['position_lut_group10']['reused'], ambiguous)
             self.assertTrue(gate('elec_alignment')['position_lut_group10']['reused'])
+            table = hall['position_lut' if ambiguous else 'alignment_position_lut']
+            self.assertEqual(flash['group10_lut', node]['codes'], table['codes'])
+            board = FakeBoard0x20ELink(node)
+            board.zero_from_flash = 1
+            self.assertTrue(board.save_position_table(table, verify_zero=True)['verified'])
+            self.assertEqual(board.read_position_table()['codes'], table['codes'])
             bench = load_config()[0]['bench']
             cfg = kb_sweep_config(self.recipe, bench, preflight_flash=proof)
-            self.assertLess(-cfg['end_mm'], 14.)
-            self.assertGreater(-cfg['end_mm'], 12.)
-            self.assertEqual(self.recipe['end_mm'], -20.)
-            self.results['elec_alignment'].update(preflight_flash=proof, scan_config=cfg,
-                position_lut_count=proof['position_lut_group10']['count'], position_lut_crc=proof['position_lut_group10']['crc32'])
+            self.assertEqual([cfg['start_mm'], cfg['end_mm']], table['alignment_range']['stroke_mm'])
+            self.assertTrue(.58*abs(travel) < abs(cfg['end_mm']) < .70*abs(travel))
+            self.assertEqual(self.recipe['end_mm'], travel)
+            with self.assertRaisesRegex(ValueError, '不匹配'):
+                kb_sweep_config(self.recipe, bench, preflight_flash=dict(proof, profile='small' if profile != 'small' else 'medium'))
+            if profile == 'medium':
+                legacy = {k:v for k,v in proof.items() if k != 'profile'}
+                self.assertEqual(kb_sweep_config(self.recipe, bench, preflight_flash=legacy)['end_mm'], cfg['end_mm'])
+            angle_folder = self.session.folder/'angle'
+            sweep = run_kb_b_sweep(None, None, self.recipe, cfg, angle_folder, Event(), simulate=True)
+            self.assertEqual(result_ready('elec_alignment', sweep, angle_folder), (True, ''))
+            self.assertTrue(sweep['force_preview'])
+            self.assertTrue(all(cfg['end_mm'] <= p['position_mm'] <= 0 for p in sweep['force_preview']))
+            self.records['elec_alignment']['result'] = sweep
             next_proof = gate('thrust_scan')
             next_cfg = vector_scan_config(self.recipe, bench, task='thrust_scan', preflight_flash=next_proof)
             self.assertEqual(next_cfg['end_mm'], cfg['end_mm'])
-            self.results['elec_alignment']['scan_config'] = dict(cfg, end_mm=-20.)
+            sweep['scan_config'] = dict(cfg, end_mm=travel)
             with self.assertRaisesRegex(ValueError, '实际扫描行程'):
                 gate('thrust_scan')
             rows[70]['raw_mm'] += .01

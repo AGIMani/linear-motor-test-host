@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "package": "linear-motor-test-host-1.3",
+  "package": "直线电机对托测试上位机 V1.3.1 Windows x64",
   "version": "1.3",
   "python": "3.13.15 x64",
   "files": {
@@ -13,8 +13,8 @@
       "sha256": "5b98f961dd663bef6ba773269446cb70a2777dac79fdec9344670fe482a17c32"
     },
     "README.md": {
-      "bytes": 3767,
-      "sha256": "cfcd13c499421a89241e143b7d2ab836c5881956bda88c710ffdfa462b5d936b"
+      "bytes": 3532,
+      "sha256": "8245b4a6960d35d9ae5840c2e6ae3cc1d9d46cca7d2036f103670324fcd96b6a"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
@@ -383,406 +383,6 @@
     "runtime/Lib/_pyrepl/windows_eventqueue.py": {
       "bytes": 1033,
       "sha256": "d03e1d3f99fdeafac42fec5c9ebc2c2c770a2eaa1da943ad1f47b5198c03a71c"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-1.png": {
-      "bytes": 4272,
-      "sha256": "250056051352a40d07ce7ffd44c2455978bcc17115d7ac54d70d27a7f8a889da"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-10.png": {
-      "bytes": 13738,
-      "sha256": "0f9bdaa4a525f269c1c33e7591c3f6cd5ff3cd2967cc5c3937041e3d6ce133c0"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-2.png": {
-      "bytes": 16678,
-      "sha256": "54c19948630bbbbd017df78918b6b321859dbe897e2fd3e93c1cbec266c9cd97"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-3.png": {
-      "bytes": 13537,
-      "sha256": "0ee3e520e6b33e6e3709d02bc45f7a4a567841b31ecb9d44e891a3c0d8fc5f38"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-4.png": {
-      "bytes": 19711,
-      "sha256": "a1cf7624975d2a2bb5ea01ad80f91671ad66f6b029607159f18464b3f30c3aba"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-5.png": {
-      "bytes": 6583,
-      "sha256": "bb4bfe128c51931c28fa3257ab75dd6b89faa3bae7b87effed7d0f5b4497d2f8"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-6.png": {
-      "bytes": 6300,
-      "sha256": "7af1b76481f43f6be2322e55054f10b4aaf35618ebf366cced3d967d14198134"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-7.png": {
-      "bytes": 4383,
-      "sha256": "6b1dd453a8f054ff0e97b001b37ba10a54ea98fa0128ce7c0a5b4893888a2974"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-8.png": {
-      "bytes": 8394,
-      "sha256": "9d1b1ce5d0c492c0a247779cf51ce3e9501cef5850480ec7ee5aa969f8fafad8"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-投票一致性-图1-9.png": {
-      "bytes": 18914,
-      "sha256": "47e0212470f73283c32a861e36af810a2145fadc5447cabddae83832c539da7e"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-1.png": {
-      "bytes": 697203,
-      "sha256": "299ebe2faa7a353ecd4383b632c6c47563098601b88de6e902ea181497051a25"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-10.png": {
-      "bytes": 571080,
-      "sha256": "f10b84199b228a64e11a635dc15c6fafb1263d972c10ab5c10bf69039d505ef1"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-2.png": {
-      "bytes": 530577,
-      "sha256": "06dbab84a2d2fc8216e985adcdd28fa9bcbd60eafd55d50b335fb12781bff1d2"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-3.png": {
-      "bytes": 509212,
-      "sha256": "4f8785d6e5284a446f3371091072fe7333b9f48b2850e390aae577e3f1ef5d70"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-4.png": {
-      "bytes": 681024,
-      "sha256": "f8129b3bd98da1e940e2c140613d7bd2b3b62a0b438c9c10f602d7ac9fff35c8"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-5.png": {
-      "bytes": 568598,
-      "sha256": "ec2c9e4169251b10426ec914dd6dfb5dd5b56971a326d0b7888038e94a1b6a25"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-6.png": {
-      "bytes": 681291,
-      "sha256": "37869f2e560fa8a932d0e66f04632c6c8d0d3c701908af46adb81633a92f24ca"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-7.png": {
-      "bytes": 615439,
-      "sha256": "f7d5f97d3934449f57c0672e13b6fcf5a53da78bf92b06ad4a52e4244a4bf7dd"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-8.png": {
-      "bytes": 603987,
-      "sha256": "f48a9fe23476744796aa9fa87eea5c184c139fff022c5dc1a2b0e87ed685a3be"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终叠加-图1-9.png": {
-      "bytes": 598181,
-      "sha256": "d87fbfbe4d1fa960d992d61826ec93deacc218915601522e234ba2e255532a6f"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-1.png": {
-      "bytes": 4080,
-      "sha256": "23ef99dbbe06c8ad46d267279f6f3aa52cebbc87479a028018ffd35496a4ce56"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-10.png": {
-      "bytes": 5992,
-      "sha256": "6809c8d8b326170b7958f30784a626d0cb76e785c81000b696a6a1ef6df2de0d"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-2.png": {
-      "bytes": 17076,
-      "sha256": "510f21fc46d506457cde323aea9081786e3a0df4d77f3db239efd121dbf38e73"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-3.png": {
-      "bytes": 7365,
-      "sha256": "f787fba0ebc6b43d7f86004f7a49d979db1ae04f649ed0d1b531b1538fba1536"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-4.png": {
-      "bytes": 6712,
-      "sha256": "48fa852f7bf4f721c978b3569923e5fb2ebdc235efe278c201322f47ab21b45d"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-5.png": {
-      "bytes": 7000,
-      "sha256": "d22f91a6138447087ab87cb70ad19eea5590bb9696a606445fe9714287c11bf1"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-6.png": {
-      "bytes": 6395,
-      "sha256": "ae142f708fe084fb8790ad31fe4c35607a8f53c055096d9b55b0cefb694af5e5"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-7.png": {
-      "bytes": 4785,
-      "sha256": "41fcaae8da32a2bae3bf99b7f98e497b87ca26d2bb895a5687d85183cfd627b4"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-8.png": {
-      "bytes": 4390,
-      "sha256": "d295462622f22fed1d23b407b5f80e59cfa4646f008805c5184572cbd9c91849"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-最终结果-图1-9.png": {
-      "bytes": 8587,
-      "sha256": "41925280b2fdb922dfb77b522c661f9fd63b51d838b800824426e862b9929f1d"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-1.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-10.png": {
-      "bytes": 11558,
-      "sha256": "80fd49ed461ee19b67ca9ac2b8110dbcfa3edbc7f8ee8171bc0f99be1280d4b9"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-2.png": {
-      "bytes": 3574,
-      "sha256": "c94ff225bdfdac7a8de646ea9d5603e6a40c052d16436c67692f610d016ce064"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-3.png": {
-      "bytes": 10425,
-      "sha256": "dc957e1865c68963ab9cb261da6e05eea9f19cbafe3943b0cada2bcb02c7bea3"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-4.png": {
-      "bytes": 13018,
-      "sha256": "faac5e9dc8e90f07fd21bcdbc82e5d325d93a97fbfa0be7fc197103cd4c38971"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-5.png": {
-      "bytes": 3455,
-      "sha256": "77525500ee14194803787d3fbe7bf4f033729927d1bd61271c4682bf11215cae"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-6.png": {
-      "bytes": 3885,
-      "sha256": "19b42d2cbb6d58bd2107b678f4eea9ec725906019bb4ca84f818ed40346e4261"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-7.png": {
-      "bytes": 6541,
-      "sha256": "13b551d2cba7fde2bfdb1f5fd37ad1480775bd9bccd898d5797abad716dc01da"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-8.png": {
-      "bytes": 6619,
-      "sha256": "8201eaf7a4f858101ef655d378ed81f201ce026119408a244758ed68de536b7b"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型1-结果-图1-9.png": {
-      "bytes": 11796,
-      "sha256": "e94857e821b435fd58629792190694503e841cf632bf5605594d9ea2be51ae76"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-1.png": {
-      "bytes": 3888,
-      "sha256": "fea0cc53e427e62b11b8d742a231956e67b7bb598eaaf2fa818e53cffa05ec65"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-10.png": {
-      "bytes": 4721,
-      "sha256": "18240fab3bd54202451efc92f49516675245e219d5d0ef408eaf3a123e3229e5"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-2.png": {
-      "bytes": 17076,
-      "sha256": "510f21fc46d506457cde323aea9081786e3a0df4d77f3db239efd121dbf38e73"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-3.png": {
-      "bytes": 7147,
-      "sha256": "4a95cdd22048e3748f66f08d915d2f7cb26705654914dc2a4d3c7ad1d62ddee2"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-4.png": {
-      "bytes": 6999,
-      "sha256": "3a1785ca0e369f86dc1443c0da0f9a140adbcee1cdcac4918f9b5bc11be15870"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-5.png": {
-      "bytes": 7000,
-      "sha256": "d22f91a6138447087ab87cb70ad19eea5590bb9696a606445fe9714287c11bf1"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-6.png": {
-      "bytes": 5173,
-      "sha256": "9916f0ac7f3bc7072b0ff3188d151711ff7f76dd3801f2203c7162901d3c4378"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-7.png": {
-      "bytes": 4785,
-      "sha256": "41fcaae8da32a2bae3bf99b7f98e497b87ca26d2bb895a5687d85183cfd627b4"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-8.png": {
-      "bytes": 4371,
-      "sha256": "f93b15667c31efd5c5d0c54656279e6fbf7c5cff06430d9650179573a2e69204"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型2-结果-图1-9.png": {
-      "bytes": 9472,
-      "sha256": "2d31694ae0b61c8220687407b013f0d54887482c28786a09eb8d084ff500c141"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-1.png": {
-      "bytes": 3778,
-      "sha256": "eb115a7b28b128b481c2703f21b5cfe0f3261f0dc850061e83fc773761a8d668"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-10.png": {
-      "bytes": 5314,
-      "sha256": "2da9a5ff66b68579891488e3e5c60fc3d1a558ed98c914fb21b6c150d7eed513"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-2.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-3.png": {
-      "bytes": 3345,
-      "sha256": "d9c4fa325e94fe8741d152e10a1dfadc560f335ba1541e681936f9a7dcdc1c22"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-4.png": {
-      "bytes": 8035,
-      "sha256": "92a1ca5cdeec7c6142a40b863cca459356be6cec92ebe497a991ef107102b13d"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-5.png": {
-      "bytes": 4911,
-      "sha256": "dc14caeaf84a0880494d00321b5b4e3fe32253df4a5cc8a7cf7fe581183a6dfd"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-6.png": {
-      "bytes": 3225,
-      "sha256": "7f8a1270b3d7650c108b8b08d1c2748a67d9dd08c77df031bd31ec9e5619a02b"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-7.png": {
-      "bytes": 4182,
-      "sha256": "1aeb963b3680f9e2df37c757eca2b6f03e992d70f06db0571ee5b269beee3c06"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-8.png": {
-      "bytes": 4083,
-      "sha256": "8bdf4d86768e6c388033c51b29cf2e4b07f8772d6e075fa7a6fc2991ac0bf52f"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型3-结果-图1-9.png": {
-      "bytes": 4641,
-      "sha256": "8209796fb383ed64b6245bee36b11ea4cb36f52427c0647b9358b9215aeeb736"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-1.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-10.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-2.png": {
-      "bytes": 6165,
-      "sha256": "b03ec1e3626ec89dba138fedabce6415f607d30167f6a9b4c4b27125b21a28b7"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-3.png": {
-      "bytes": 7069,
-      "sha256": "35edc33b5623001650deccf9286f5cbee0277687c8e4a201e712d61412d98142"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-4.png": {
-      "bytes": 3781,
-      "sha256": "3cad20cd048f3c6c692ed7500ba0136164b5d155098861974a2579b1039da7b2"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-5.png": {
-      "bytes": 3179,
-      "sha256": "3a23b989e135b44d5b1d2862c945887abaf543daf4888320aa86799ae7e32f6a"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-6.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-7.png": {
-      "bytes": 3706,
-      "sha256": "4bd48ed1973cc6ef6c746f19cee0adee528181a3dbe1e4c605e4239318804373"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-8.png": {
-      "bytes": 2609,
-      "sha256": "214a9d6fcb3297c41a2ed7b89429c7e7aa5a15422d24b0a06ba2c61b5cdcad95"
-    },
-    "runtime/Lib/_pyrepl/问题1多模型结果/问题1-模型4-结果-图1-9.png": {
-      "bytes": 6408,
-      "sha256": "5034926f5c30c4d94b66d0445f35a4913e4701ed75dfc51ce110c3268ad54288"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-1.png": {
-      "bytes": 650388,
-      "sha256": "f4d35e65635f93ee66c356ec1fdf2a503d803a24458242ff52dc6c74ec4a0c84"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-10.png": {
-      "bytes": 505060,
-      "sha256": "f7fdacea133670e028d510789bee631cadd4991371b919cac448a7fb53f47e29"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-2.png": {
-      "bytes": 448016,
-      "sha256": "0d05570edf18a767aad6e2a3b00b7124d60ca776b642a4ea193f54ab067d2679"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-3.png": {
-      "bytes": 464449,
-      "sha256": "eecdb5ee8b9a5006f227d9722a8887962b550a1fce2551f3f4ce74a968a438b3"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-4.png": {
-      "bytes": 609043,
-      "sha256": "dced2a1993f86f4c27b449bd66baa24fbbc19aece3e01b5f9153d4fca2cccc59"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-5.png": {
-      "bytes": 522964,
-      "sha256": "1e57e2fb772f0380297bc77ded7b58359b88f923e65dbfb875402b584a46f5f7"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-6.png": {
-      "bytes": 613354,
-      "sha256": "4476a3c95ec0a3bc648e07b9ecbc19d6ac3c635a64f1740ed830e71948bddbcf"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-7.png": {
-      "bytes": 560334,
-      "sha256": "c8afbfe5650e76a8ab396e89e4896d7b348423adc33042b1376d1d91e86d994d"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-8.png": {
-      "bytes": 572064,
-      "sha256": "d8efb53c54d12e5edc5e78047609b5ae8ab7c5e70802408fba290504e40434ef"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-叠加验证-图1-9.png": {
-      "bytes": 527452,
-      "sha256": "6c701c2c53ff65eff562db687dccb33c8c3c8afecc6fd5c9defef99aacf977d2"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-1.png": {
-      "bytes": 277420,
-      "sha256": "87dc9dc41d03c3d4b79460f465bccbc352c366136c183742d7cdeac9fae1f0b8"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-10.png": {
-      "bytes": 251853,
-      "sha256": "8d8ba5a8452ca830e399ff90e6a3fc3909e9f0604ab916177f1c7df9124c8670"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-2.png": {
-      "bytes": 258452,
-      "sha256": "cd7571a00c354b936c758110d612add5aef0e4d9df294f0e72c6ccc5218d7320"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-3.png": {
-      "bytes": 238582,
-      "sha256": "979f916c11103a0b87c68c874a406fe984276158d95578d7c3059868714bc714"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-4.png": {
-      "bytes": 275973,
-      "sha256": "6903bce47c10bba34c1c649000e00aa708be3c021ebbb5f797243a094c409fc6"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-5.png": {
-      "bytes": 251446,
-      "sha256": "fe9e1ec5c9411eb7abbddc6c80d7fb4c94d4e8ed5c003bdb9826b4180a6f3d52"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-6.png": {
-      "bytes": 273306,
-      "sha256": "cca172a94c8e3d4418526fbdd45c897847fffae6018bef4d755e11aadec7a566"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-7.png": {
-      "bytes": 265144,
-      "sha256": "28a997f540b5423b7442aa077ea56444193a99d7034296ef831ec42c0039c501"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-8.png": {
-      "bytes": 262532,
-      "sha256": "66400baafbeeff0e7e8a2299171ec301ad885aa456f18511b879a57ac8efa8bd"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-响应图-图1-9.png": {
-      "bytes": 262306,
-      "sha256": "8d512e7a829e5fac97e1d6b6222f69254c9a763b6719c29afb82d68afe9ce2bc"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-1.png": {
-      "bytes": 18216,
-      "sha256": "dbf860b9ed8b4a9d1d9cb9dd48c690dfdad1b367d2e94c1a225267effc67cad2"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-10.png": {
-      "bytes": 20313,
-      "sha256": "ff36280b514c63566b0e5e421ae8e7a4ea946264643c617f4ca0a0ae9d81b061"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-2.png": {
-      "bytes": 25203,
-      "sha256": "8dbd2024b16a58b2eda1690c12de8fe5576ece3712900f1f6581a287728c5b0d"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-3.png": {
-      "bytes": 20633,
-      "sha256": "cd078e7e4565aa93b983054c8a88a404bea6940dcae2105344c6e2c698bbddb2"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-4.png": {
-      "bytes": 21160,
-      "sha256": "f96b86565a24afa4a854589aecf06c8477946980e1f1049ba48f02914ef251c8"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-5.png": {
-      "bytes": 19613,
-      "sha256": "da2aa6d9a68d13b671e44f2f692f75315fe09cb0eef82d254493c64e6ea0b1c6"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-6.png": {
-      "bytes": 19005,
-      "sha256": "2991cdc24ea8306a89dd12348dd1003c248e7276bacb632485f91096ed08ac91"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-7.png": {
-      "bytes": 18443,
-      "sha256": "7624906332400b0492c5213ee6964350c52dccda45bddfeceadb0b4bdb56012d"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-8.png": {
-      "bytes": 15062,
-      "sha256": "af02ce0d3ee278bf5f83ca9d234d7cc75cfac1f0cf276e33810dc88ff0d08381"
-    },
-    "runtime/Lib/_pyrepl/问题1识别结果/问题1-结果图像-图1-9.png": {
-      "bytes": 21145,
-      "sha256": "97e3668bf1eee405f6c4db104633a79e35d4560b3ee9b9c10adbbad44d502faf"
     },
     "runtime/Lib/_sitebuiltins.py": {
       "bytes": 2790,
@@ -14160,17 +13760,21 @@
       "bytes": 21806,
       "sha256": "adfa9ad3ce45e00b2091ddcc905f7a74fe309afdba1a17cd3232945d19e28096"
     },
+    "应用/上位机-1109/prod_angle_resume.py": {
+      "bytes": 13028,
+      "sha256": "7ed54d8d8f447639ab8b0c39025cc67654243e71676381e61902abe2f7822aaf"
+    },
     "应用/上位机-1109/prod_app.py": {
-      "bytes": 240085,
-      "sha256": "b1ef4388c96ff0590b086ecf745d049380a1c8482fdfce420e69aefc449513ae"
+      "bytes": 241162,
+      "sha256": "260626cde799795b1aa17599948bcab8b86bd0347e3a408a4a277903694bd58a"
     },
     "应用/上位机-1109/prod_auto_zero.py": {
       "bytes": 7064,
       "sha256": "66d52d47f6a074014b85874e94ddddf7987bc7cb260c03499c92122b50a912c0"
     },
     "应用/上位机-1109/prod_calibration.py": {
-      "bytes": 31733,
-      "sha256": "88b597750a03555935530932403193cb1b3eb89994fc7e23b0c9ee9a5c2a2c95"
+      "bytes": 33565,
+      "sha256": "ba85c9a97a3c3d4184c7519b6c0c076bd46aba5570129578613a442a428f0f16"
     },
     "应用/上位机-1109/prod_chart.py": {
       "bytes": 10859,
@@ -14189,16 +13793,16 @@
       "sha256": "41f86ea96cb69c66738b91a0e46ebdff29961f2d85dcc52b861e16179ab2a0c4"
     },
     "应用/上位机-1109/prod_continue.py": {
-      "bytes": 25232,
-      "sha256": "0c6a3645848a2d8504688db461856dd932aaca2bd002d7ac348e18fb7929532f"
+      "bytes": 25682,
+      "sha256": "b76fd7a10c5b9ca1f570a9ff9bb7753742282b4dacc03b0d230d0c200fbbd110"
     },
     "应用/上位机-1109/prod_devices.py": {
       "bytes": 57958,
       "sha256": "aafdb62927a4550bdb218751dd96a36095f25dba6c8931523d61c99e56e86a1a"
     },
     "应用/上位机-1109/prod_dynamic_capture.py": {
-      "bytes": 32209,
-      "sha256": "6e26eb65d9863f609070a3feb4c7321e03a05b164c8efcd2674058b82f6b48ab"
+      "bytes": 33978,
+      "sha256": "0a3df3be90ded7de29499ada5fbbd434d49257a90a59bddf413e360ac8267f24"
     },
     "应用/上位机-1109/prod_dynamic_hall.py": {
       "bytes": 3061,
@@ -14228,13 +13832,29 @@
       "bytes": 34243,
       "sha256": "5d1517a32ec602122fdf01e68d36ab49e3b2a42455515c236b1d9241124ea015"
     },
+    "应用/上位机-1109/prod_elec_lut_import.py": {
+      "bytes": 7200,
+      "sha256": "013c3f153c56c757577b1c51b51a7ce859ccfb5ca51cee42aeac563ac30f7042"
+    },
     "应用/上位机-1109/prod_env.py": {
       "bytes": 1475,
       "sha256": "1435d47d430a262fad473082b11a7bf496ca67a82aa74a5be99b00895bd4d816"
     },
     "应用/上位机-1109/prod_firmware.py": {
       "bytes": 14951,
-      "sha256": "7edeb92c5fe58a471bf58df4e581fd455d7d05f95d285f19489b00ba4401da29"
+      "sha256": "98414f4fa7ea66d8e430baa9a239171d29c47cd05f062700809be126be84ed5d"
+    },
+    "应用/上位机-1109/prod_fixed_angle.py": {
+      "bytes": 12361,
+      "sha256": "7bc99a2e211ecb127e9354f772e6c4e8a2cc656205287ca606b3a20249ebd2bc"
+    },
+    "应用/上位机-1109/prod_fixed_angle_scan.py": {
+      "bytes": 12389,
+      "sha256": "2e57dafad31ee8ef74051b9e28e73c8ebc5de7a4e7ec58f7491d043bba56e426"
+    },
+    "应用/上位机-1109/prod_flash_live.py": {
+      "bytes": 2825,
+      "sha256": "cb2770340bf89e19a34c4048a8daea6aa280940bf86d3fc7d7669b70adbb5714"
     },
     "应用/上位机-1109/prod_force_acceptance.py": {
       "bytes": 12810,
@@ -14249,36 +13869,44 @@
       "sha256": "3dff6eeeab788bf75d457c07952bccf4ba27db9fdf1887c1f4f1cc7ba89f2108"
     },
     "应用/上位机-1109/prod_force_speed_comparison.py": {
-      "bytes": 28753,
-      "sha256": "21b2058f52a2aa83bba283c84def4901006a3e2d5f492cf370d54f44475ccbc5"
+      "bytes": 28966,
+      "sha256": "3cdd1cffcfaa1fa77177ac6a96ff0d9bb23ff2ff2a651c8c96b10271c583a172"
     },
     "应用/上位机-1109/prod_force_sweep.py": {
-      "bytes": 11081,
-      "sha256": "398eb387feca347ce64066ee55e6f78da87a8581a2d7ea414ae0baf2776422c8"
+      "bytes": 12878,
+      "sha256": "8f9152609b5d27384625f0e189a6685ab04f0f87a8eb210f7cc2d35831f57d4e"
     },
     "应用/上位机-1109/prod_hall_adc_path.py": {
-      "bytes": 9968,
-      "sha256": "e584891a68e2010e9138f9240398c01aae2cc313bbce389aa83a6a48ba69d5d1"
+      "bytes": 10012,
+      "sha256": "c6ca008db66ab4d794fdd151d0daaa1827b41c5c1486e70619c1ddf7c581bc1f"
     },
     "应用/上位机-1109/prod_hall_preview.py": {
       "bytes": 7957,
       "sha256": "f76f4f1f679599c9e21353109068a106b1d0770c234c2d44f17fc3429e8dcf63"
     },
     "应用/上位机-1109/prod_hall_setup.py": {
-      "bytes": 29679,
-      "sha256": "c8e4ddb413ff7e98a462df2be8c19a613ea00d2f7ca7fc2b54bb859159e29ff5"
+      "bytes": 31692,
+      "sha256": "e6470e5f53c022f61b3db28a4ecd65fa995874129f58ba29290444ff437fb34e"
     },
     "应用/上位机-1109/prod_hall_speed_errors.py": {
-      "bytes": 14116,
-      "sha256": "5a0f40da2fe56d1eb37bb501f161f1780a6743dbedbe33264e2faa837a934ffb"
+      "bytes": 14800,
+      "sha256": "547da0361e62004a3da335b467c797979eab2a2956c595dda93f6b88adfa3a7d"
     },
     "应用/上位机-1109/prod_history.py": {
       "bytes": 10298,
       "sha256": "0c32618a56ec023a6356bb928e98937c1a6c4ad34b6eb6b96ee4dabbd2c544aa"
     },
+    "应用/上位机-1109/prod_kb_sweep.py": {
+      "bytes": 61640,
+      "sha256": "e7a8990165a6aaabdd828258106d639f5f8071eba71cd6d4ab0de984235a6081"
+    },
     "应用/上位机-1109/prod_manual_force_alignment.py": {
       "bytes": 19384,
       "sha256": "c9e7163c69d4240b7da2681d7fa274b6775ca39bd14bc645ea94555cf4777906"
+    },
+    "应用/上位机-1109/prod_measured_force_report.py": {
+      "bytes": 5439,
+      "sha256": "c3c0a8b1d8abfe71a4f67b6dc9e854bf414dd79678951dd5f17b06a967ca1fa7"
     },
     "应用/上位机-1109/prod_motion_origin.py": {
       "bytes": 4747,
@@ -14301,8 +13929,8 @@
       "sha256": "cedd650bc1fc80bddbe7c210a3f7a487f54e11d05557187a7e2fcb0760674f7d"
     },
     "应用/上位机-1109/prod_position_lut.py": {
-      "bytes": 41533,
-      "sha256": "ccede2bed67167322ae09e34a29c0eee5ad8268cf59dc2c40c91de2b605e0884"
+      "bytes": 52306,
+      "sha256": "b154e0ed5b3fb1a851d25d056cc817cf4ae9e8ef168822b066f4441dd17c389a"
     },
     "应用/上位机-1109/prod_position_protocol.py": {
       "bytes": 31148,
@@ -14321,8 +13949,8 @@
       "sha256": "2d7fd508ee7d418daf0362dec66fa1f055b6fdd0d01168cd56b9b205096faf58"
     },
     "应用/上位机-1109/prod_report.py": {
-      "bytes": 180625,
-      "sha256": "7187580b1677fe42bab349ff746516d44f2d0b9621e3d879c2b982c32c908796"
+      "bytes": 181899,
+      "sha256": "91cf47d9b3fe7ff86be69daee2328da71278a986850f891aee0a036cca0ad73d"
     },
     "应用/上位机-1109/prod_report_force_alignment.html": {
       "bytes": 4916,
@@ -14357,8 +13985,12 @@
       "sha256": "0ec1e85d1ec9f7085afa7967e0dfd75cab4fca8fc2988783a9bc5a1a494a9206"
     },
     "应用/上位机-1109/prod_sequence_ui.py": {
-      "bytes": 133657,
-      "sha256": "78dc02f8857afdc3f40e3bc4fd2a4fcee671ab2da33d7939eef4313c191783d1"
+      "bytes": 133668,
+      "sha256": "3c8f963d2d8a0a6100827371f2515adc522660c15d3538ed7c3390867d88895f"
+    },
+    "应用/上位机-1109/prod_stage_flash.py": {
+      "bytes": 28346,
+      "sha256": "72fe19a89d718789a59afdfe5c9bc4cee070a9c2bd840a5d92546b095bf11c3f"
     },
     "应用/上位机-1109/prod_thrust.py": {
       "bytes": 20322,
@@ -14368,9 +14000,17 @@
       "bytes": 10780,
       "sha256": "7133821a5571abe47a463b61e12927fb321cb54f6d5dad8eb5b8176798fd9323"
     },
+    "应用/上位机-1109/prod_thrust_scan.py": {
+      "bytes": 22035,
+      "sha256": "ca2400dab10ba4604c2059457ef218e0c6dcf38e70687395c9aa73f68d0eddf5"
+    },
     "应用/上位机-1109/prod_timed_compensation.py": {
       "bytes": 15510,
       "sha256": "2c9d7cbb80a90d3da195d778b2dcd1ec5e4c5fa09712150f35937ebe7e0ab1ae"
+    },
+    "应用/上位机-1109/prod_timing.py": {
+      "bytes": 2088,
+      "sha256": "c6b5c0a08551ce08a25add7069b6bf01252dcc05c5c363011761fa9b1ef9b1f7"
     },
     "应用/上位机-1109/prod_vector_analysis.py": {
       "bytes": 23881,
@@ -14401,8 +14041,8 @@
       "sha256": "2208e8a63968fc7f895afcefe8d371afb9bdb42c593c5f45db7487423889af83"
     },
     "应用/上位机-1109/prod_workflow.py": {
-      "bytes": 71898,
-      "sha256": "1b06492dbcbe0bf8b53029d332908551fd1871cb0a405dd8b8c21ae74a97f339"
+      "bytes": 79150,
+      "sha256": "1d9fe4bf6cb791a43d98faf10bb6727e1506451bed92ba0c2f8d11708a3ab3e5"
     },
     "应用/上位机-1109/requirements.txt": {
       "bytes": 42,
@@ -14411,6 +14051,10 @@
     "应用/上位机-1109/tests/test_alignment_temperature_unlimited.py": {
       "bytes": 8446,
       "sha256": "61e051015d78e25a0c2b39840f7af9cf61bd0944d3212781a3a4a70a4d836ade"
+    },
+    "应用/上位机-1109/tests/test_angle_resume.py": {
+      "bytes": 9325,
+      "sha256": "b92248f45aca08240fd0a4e559787f86786ddce0ac020859c97e4752e3d8a201"
     },
     "应用/上位机-1109/tests/test_arrival_reverse_correction.py": {
       "bytes": 9658,
@@ -14445,8 +14089,8 @@
       "sha256": "e70378613feb1da778eeb8cd1bfa52c37772b378124874c262be47d1104845c9"
     },
     "应用/上位机-1109/tests/test_dynamic_route.py": {
-      "bytes": 17887,
-      "sha256": "b87914f40abafa06f338f9b2e063c7d7501e2eaa3cf53eb1abf03a07dc411f40"
+      "bytes": 19035,
+      "sha256": "811988a811c43d6247929ee92b87ade4ed08acda458c205354f32d106a6c9825"
     },
     "应用/上位机-1109/tests/test_dynamic_sampling_quality.py": {
       "bytes": 13892,
@@ -14465,8 +14109,8 @@
       "sha256": "d2de237f6534a0dcd6feca0295c402a18fabaf17c86ca5f83d6cf6f876d2030d"
     },
     "应用/上位机-1109/tests/test_dynamic_workflow.py": {
-      "bytes": 15409,
-      "sha256": "2a2e205e6ef45fed58d3bc54e9a3dee801d11ddb710aa35c71b5b72151574a3e"
+      "bytes": 27693,
+      "sha256": "02951d72cf3e13c1db6ce11cc2cc02600abaed36cf1e7047339a571bb5314211"
     },
     "应用/上位机-1109/tests/test_firmware_directory_update.py": {
       "bytes": 15126,
@@ -14475,6 +14119,10 @@
     "应用/上位机-1109/tests/test_first_experiment_samples.py": {
       "bytes": 11697,
       "sha256": "296a88a36fc2acfcb152ba335f72d66f4b969339d0f55eb289b7ebeaaee7f885"
+    },
+    "应用/上位机-1109/tests/test_fixed_angle.py": {
+      "bytes": 8600,
+      "sha256": "dec0baf64a3f67d18ecd32a5976515158fd269d8bf31dd33ca88db776a4e94ac"
     },
     "应用/上位机-1109/tests/test_force_acceptance.py": {
       "bytes": 8114,
@@ -14509,16 +14157,20 @@
       "sha256": "a5571fa95956c5fe23e242f01f1acda2b8bb20129f714f0565af7385b4054d08"
     },
     "应用/上位机-1109/tests/test_force_sweep.py": {
-      "bytes": 6560,
-      "sha256": "0b75fdcd4cf866e112a651bc42f83691265c82f3b331b7e60b3d0b1a0b7bbd88"
+      "bytes": 9461,
+      "sha256": "c3c9e1752925d08ef4bc4ec153504d19acfe999f8c640e01a6aa66c04647c617"
     },
     "应用/上位机-1109/tests/test_force_zero.py": {
       "bytes": 18065,
       "sha256": "65fc1ed55bb6b8e297ce4488eb014d6cb91d6f3ddf1e17265d65e16a25f6face"
     },
+    "应用/上位机-1109/tests/test_four_angle_thrust_capture.py": {
+      "bytes": 9856,
+      "sha256": "361708f410a267f4ce8b13d1d9d17dac1c00bfbdec8754095d58f0f28fe63a58"
+    },
     "应用/上位机-1109/tests/test_hall_adc_path.py": {
-      "bytes": 13124,
-      "sha256": "9a07816e24e6d517184e3aa1c8053a8595c0da3241996f4c6dbfeba8fb5d59b8"
+      "bytes": 20430,
+      "sha256": "84e928d3b0c46b10553b110f337baf9bc70f65fc506981621d6cb9fb044e1ce1"
     },
     "应用/上位机-1109/tests/test_hall_preview.py": {
       "bytes": 13326,
@@ -14532,6 +14184,14 @@
       "bytes": 6944,
       "sha256": "0dc7442783456abbd99560d723d1ab185d1755407b1a67b2f85e9b452efe4fec"
     },
+    "应用/上位机-1109/tests/test_kb_live_curve.py": {
+      "bytes": 6254,
+      "sha256": "d9b170cea64065df016548afa2e120bb066009860a1c7342e5e8fe98ff969060"
+    },
+    "应用/上位机-1109/tests/test_kb_sweep_and_flash_flow.py": {
+      "bytes": 68369,
+      "sha256": "4002c76ab260716db88d1d7b0e62d1af50750dbbedae6fb53a20f6a7660d29a8"
+    },
     "应用/上位机-1109/tests/test_legacy_ota_preflight.py": {
       "bytes": 26748,
       "sha256": "b3f03c1803c77ac2d50f5232ef8cc2e835b081fbc783b4d91d4f2dd2d3814e15"
@@ -14543,6 +14203,10 @@
     "应用/上位机-1109/tests/test_manual_force_defaults.py": {
       "bytes": 11169,
       "sha256": "867c4506174f255838a8f6c61eff0ddeb2bc8ce1d2236fbc5e183460db8c0765"
+    },
+    "应用/上位机-1109/tests/test_measurement_timing.py": {
+      "bytes": 3866,
+      "sha256": "70fe892d6c12d712cd65a0638231409c5558848409a76549436d87db81b31819"
     },
     "应用/上位机-1109/tests/test_phase_current_limits.py": {
       "bytes": 13162,
@@ -14561,8 +14225,12 @@
       "sha256": "9a2abbedced044ad0ab2b24c4343619a316129f7fb3693801f60c408020564fe"
     },
     "应用/上位机-1109/tests/test_position_lut.py": {
-      "bytes": 12612,
-      "sha256": "7ed0b8f94c74be2adcfd9d0afef88ab86c416c5c4113afa9669dd5c947588eb5"
+      "bytes": 35191,
+      "sha256": "9eaeb3e4b10616edb47f4d0ed4166fe1ad1be8f9920c8c24e2f5d1bd4290e313"
+    },
+    "应用/上位机-1109/tests/test_reordered_flow_resume.py": {
+      "bytes": 3737,
+      "sha256": "06ff3fc96fa55c47d8a4b2c567091ac4b57f33824abeab20eefa796f6195413b"
     },
     "应用/上位机-1109/tests/test_report_chart_zoom.py": {
       "bytes": 34038,
@@ -14577,8 +14245,8 @@
       "sha256": "a7188b995d3571ffd17d2620f9799927a7fba587a3ab143c67da5db5378f50f1"
     },
     "应用/上位机-1109/tests/test_restore_hall_parameters.py": {
-      "bytes": 17406,
-      "sha256": "1479708a84a6d48b355dffb8789587e38ceaa1387a03fb8b0afc6ea1544fedd1"
+      "bytes": 21280,
+      "sha256": "01ff50dbdcef76dac669576efb577caf155f1b905f374d2588387bb6e952d811"
     },
     "应用/上位机-1109/tests/test_roundtrip_delay.py": {
       "bytes": 4753,
@@ -14604,6 +14272,14 @@
       "bytes": 16434,
       "sha256": "cfd0ad0f1797438816ecf557ed04518403e7ffc6a0b9eebfafc7fdbc32114b7c"
     },
+    "应用/上位机-1109/tests/test_stage_flash.py": {
+      "bytes": 17687,
+      "sha256": "db84df385e00d70e84894bb593672144b94fe264af7777d576dc8274fd59f6cb"
+    },
+    "应用/上位机-1109/tests/test_staged_flash_report.py": {
+      "bytes": 13820,
+      "sha256": "59f0358dc4813a707f61d6de6d657a184747caf572822bbbde5ef8fe46c2b854"
+    },
     "应用/上位机-1109/tests/test_standalone_report.py": {
       "bytes": 13893,
       "sha256": "15b7ac14fe802901276bda53760e7a7953d0abe1aecba5ec008ad6560968f4f5"
@@ -14619,6 +14295,10 @@
     "应用/上位机-1109/tests/test_thrust_position_skip.py": {
       "bytes": 14147,
       "sha256": "6cb9be4f67dc0555ed48d62f6e4200e6f2605c4a9248e74943dc90145167f7b3"
+    },
+    "应用/上位机-1109/tests/test_thrust_scan_report.py": {
+      "bytes": 5326,
+      "sha256": "a235271620802715618e6a1870e227e99cfd79890334911a046d57e11f262b44"
     },
     "应用/上位机-1109/tests/test_thrust_skip_records.py": {
       "bytes": 7842,
@@ -14672,6 +14352,10 @@
       "bytes": 5507,
       "sha256": "5b8ec01ebf57de6275a5736b9266f71254bda793e2173ae8a852602d3aff099a"
     },
+    "应用/上位机-1109/tools/bench_current_retest.py": {
+      "bytes": 6627,
+      "sha256": "021b38e5211049bb2a5adeb9eb2c5f154dbcbe9c89d660d3b659b9f55531ffe3"
+    },
     "应用/上位机-1109/tools/bench_device_diagnostics.py": {
       "bytes": 4455,
       "sha256": "af4078bdd596ed4ee431e725f8fbb977a567733e58c96c8fda06f6a4e310a87a"
@@ -14699,6 +14383,10 @@
     "应用/上位机-1109/tools/bench_force_angle_stream.py": {
       "bytes": 8759,
       "sha256": "9fa18614dd0fbb19a7dba6b8e6d384fbb912c88ff7150161d05bb3e6917648e0"
+    },
+    "应用/上位机-1109/tools/bench_force_coverage.py": {
+      "bytes": 7228,
+      "sha256": "759440342dfa499694d8013afa652c35f776708b324c4a81c102533334ab5fed"
     },
     "应用/上位机-1109/tools/bench_force_plot.py": {
       "bytes": 8304,
@@ -14826,7 +14514,7 @@
     },
     "应用/上位机-1109/生产配置.json": {
       "bytes": 5568,
-      "sha256": "6730acccb6888c7b95575d0e708421d11f9960407a7d366929d9e5706500464c"
+      "sha256": "fc144443553e7a1368e6b178a8bd395761629195024c98da716efe7b0cf26ad6"
     },
     "应用/原版固件/LinearMotorA.bin": {
       "bytes": 54760,
@@ -14905,24 +14593,24 @@
       "sha256": "605f06d95d34c5d65c1c883994891ef842bc78868b17c227e19e15a5d39541db"
     },
     "应用/统一测试固件/LinearMotorA.bin": {
-      "bytes": 53984,
-      "sha256": "6d505f8af6d10d29ab2b4ef4c37495a18c98f1e666d98de1d80423896ede8682"
+      "bytes": 54104,
+      "sha256": "d4a5236051c8088ff2e8a89f9e2ee6689ab5942e62038573cb764a50211ea428"
     },
     "应用/统一测试固件/LinearMotorA_S.bin": {
-      "bytes": 53872,
-      "sha256": "ad6ffdce22462e7bcbfecada4f455bc8579fbf1c3eb02392e1fcb8814142ecb2"
+      "bytes": 53992,
+      "sha256": "bda6394a9b4b3521caaefe4c54e2c2494ceffbf8900e676e673a4f3b86fdf299"
     },
     "应用/统一测试固件/LinearMotorB.bin": {
-      "bytes": 53984,
-      "sha256": "8949bd9ddf9a497e2293acb0304a8407e8b62260712bf4fbed3f8860fb62c7cd"
+      "bytes": 54104,
+      "sha256": "470cb8a25c90f6dbd4b500d9ac7581cf4bff7aaf7ce1563a58667e3cbd5611f7"
     },
     "应用/统一测试固件/LinearMotorB_S.bin": {
-      "bytes": 53872,
-      "sha256": "442de05bead111fadb27151b43d0d905667fe5432d73e680f4312423661a8211"
+      "bytes": 53992,
+      "sha256": "1f768b1621410da7eb0ee5014dc0fe2191d15eea0fd61688eb9825a22f4a4b02"
     },
     "应用/统一测试固件/build_manifest.json": {
-      "bytes": 26904,
-      "sha256": "e404c20f646985bab29b80f748dd2f48c77178411553d895f2c738ba5e2da7b2"
+      "bytes": 1936,
+      "sha256": "339e4d533e3bb8712d0436324ad8eda533114bfbd2e9064ec6828dc5294da6bd"
     },
     "模拟启动.bat": {
       "bytes": 446,
@@ -14987,94 +14675,6 @@
     "驱动/安装串口驱动_管理员运行.bat": {
       "bytes": 278,
       "sha256": "0ae0c7e62d7cdd4adbd4faf20ec951326bf0c2361989a667d1a42755767dad56"
-    },
-    "应用/上位机-1109/prod_angle_resume.py": {
-      "bytes": 13028,
-      "sha256": "7ed54d8d8f447639ab8b0c39025cc67654243e71676381e61902abe2f7822aaf"
-    },
-    "应用/上位机-1109/prod_elec_lut_import.py": {
-      "bytes": 7200,
-      "sha256": "013c3f153c56c757577b1c51b51a7ce859ccfb5ca51cee42aeac563ac30f7042"
-    },
-    "应用/上位机-1109/prod_fixed_angle.py": {
-      "bytes": 12361,
-      "sha256": "7bc99a2e211ecb127e9354f772e6c4e8a2cc656205287ca606b3a20249ebd2bc"
-    },
-    "应用/上位机-1109/prod_fixed_angle_scan.py": {
-      "bytes": 12389,
-      "sha256": "2e57dafad31ee8ef74051b9e28e73c8ebc5de7a4e7ec58f7491d043bba56e426"
-    },
-    "应用/上位机-1109/prod_kb_sweep.py": {
-      "bytes": 61640,
-      "sha256": "e7a8990165a6aaabdd828258106d639f5f8071eba71cd6d4ab0de984235a6081"
-    },
-    "应用/上位机-1109/prod_measured_force_report.py": {
-      "bytes": 5439,
-      "sha256": "c3c0a8b1d8abfe71a4f67b6dc9e854bf414dd79678951dd5f17b06a967ca1fa7"
-    },
-    "应用/上位机-1109/prod_stage_flash.py": {
-      "bytes": 27469,
-      "sha256": "2d38851a9c5797623ebd32ec21c56ae3d358a71c1829de5bfdf7bfe8d793d25b"
-    },
-    "应用/上位机-1109/prod_thrust_scan.py": {
-      "bytes": 22035,
-      "sha256": "ca2400dab10ba4604c2059457ef218e0c6dcf38e70687395c9aa73f68d0eddf5"
-    },
-    "应用/上位机-1109/tests/test_angle_resume.py": {
-      "bytes": 9325,
-      "sha256": "b92248f45aca08240fd0a4e559787f86786ddce0ac020859c97e4752e3d8a201"
-    },
-    "应用/上位机-1109/tests/test_fixed_angle.py": {
-      "bytes": 8600,
-      "sha256": "dec0baf64a3f67d18ecd32a5976515158fd269d8bf31dd33ca88db776a4e94ac"
-    },
-    "应用/上位机-1109/tests/test_four_angle_thrust_capture.py": {
-      "bytes": 9856,
-      "sha256": "361708f410a267f4ce8b13d1d9d17dac1c00bfbdec8754095d58f0f28fe63a58"
-    },
-    "应用/上位机-1109/tests/test_kb_sweep_and_flash_flow.py": {
-      "bytes": 68404,
-      "sha256": "4f43828b17dcaf46502277eb98ad84034522ccd53924810ef88fff06b228ba1e"
-    },
-    "应用/上位机-1109/tests/test_reordered_flow_resume.py": {
-      "bytes": 3737,
-      "sha256": "06ff3fc96fa55c47d8a4b2c567091ac4b57f33824abeab20eefa796f6195413b"
-    },
-    "应用/上位机-1109/tests/test_stage_flash.py": {
-      "bytes": 15733,
-      "sha256": "da3ea2b7ad0d0a5f9fffe63fd23d900942c2ec7558a4c6227a1cd60891f92df9"
-    },
-    "应用/上位机-1109/tests/test_staged_flash_report.py": {
-      "bytes": 13820,
-      "sha256": "59f0358dc4813a707f61d6de6d657a184747caf572822bbbde5ef8fe46c2b854"
-    },
-    "应用/上位机-1109/tests/test_thrust_scan_report.py": {
-      "bytes": 5326,
-      "sha256": "a235271620802715618e6a1870e227e99cfd79890334911a046d57e11f262b44"
-    },
-    "应用/上位机-1109/tools/bench_current_retest.py": {
-      "bytes": 6627,
-      "sha256": "021b38e5211049bb2a5adeb9eb2c5f154dbcbe9c89d660d3b659b9f55531ffe3"
-    },
-    "应用/上位机-1109/tools/bench_force_coverage.py": {
-      "bytes": 7228,
-      "sha256": "759440342dfa499694d8013afa652c35f776708b324c4a81c102533334ab5fed"
-    },
-    "应用/上位机-1109/prod_flash_live.py": {
-      "bytes": 2825,
-      "sha256": "cb2770340bf89e19a34c4048a8daea6aa280940bf86d3fc7d7669b70adbb5714"
-    },
-    "应用/上位机-1109/prod_timing.py": {
-      "bytes": 2088,
-      "sha256": "c6b5c0a08551ce08a25add7069b6bf01252dcc05c5c363011761fa9b1ef9b1f7"
-    },
-    "应用/上位机-1109/tests/test_measurement_timing.py": {
-      "bytes": 3866,
-      "sha256": "70fe892d6c12d712cd65a0638231409c5558848409a76549436d87db81b31819"
-    },
-    "应用/上位机-1109/tests/test_kb_live_curve.py": {
-      "bytes": 6254,
-      "sha256": "d9b170cea64065df016548afa2e120bb066009860a1c7342e5e8fe98ff969060"
     }
   }
 }

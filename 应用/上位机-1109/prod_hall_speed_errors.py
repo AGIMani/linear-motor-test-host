@@ -2,6 +2,7 @@
 import csv
 import math
 from pathlib import Path
+import struct
 
 import numpy as np
 
@@ -183,13 +184,15 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
         if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('host_adc_path') or result.get('firmware_coefficients'))):
             model = result
         if model.get('position_lut') or model.get('host_adc_path'):
-            from prod_position_lut import measured_pairs, position_series, series_for, valid_table
+            from prod_position_lut import hall_error_plot_data, measured_pairs, position_series, series_for, valid_table
             from prod_hall_adc_path import position_from_adc, valid_path
             host = 'host_adc_path' in model
             key = 'host_adc_path' if host else 'position_lut'
             table = model[key]
             if not (valid_path(table) if host else valid_table(table)) or (sweep and table != result.get(key)):
                 return []
+            scope = (model.get('alignment_position_lut') or table).get('alignment_range')
+            reference_series, _ = hall_error_plot_data(model)
             limit = float((result.get('recipe') or {}).get('settings',{}).get(
                 'passive_current_limit_counts', PRODUCTION_DEFAULTS['passive_current_limit_counts']))
             reference_meta = read(ref['folder']/'原始数据'/'config.json')
@@ -202,20 +205,27 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
                     folder = run['folder']/'原始数据'
                     meta = read(folder/'config.json'); cfg = meta['config']
                     if (_context(meta) != _context(reference_meta) or cfg.get('position_datum') != table['datum']
-                            or cfg.get('position_zero_rad') != table['zero_rad']):
+                            or struct.pack('<f', float(cfg['position_zero_rad'])) != struct.pack('<f', table['zero_rad'])):
                         raise ValueError('该档的板端零点或磁栅坐标不同')
                     adc = [] if host else None
                     pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False), adc=adc)
+                    if host and len(adc) != len(pairs):
+                        raise ValueError('该档缺少同步的双通道 ADC')
+                    if scope:
+                        lo, hi = sorted(scope['stroke_mm'])
+                        keep = [i for i, p in enumerate(pairs) if lo <= p[2] <= hi]
+                        pairs = [pairs[i] for i in keep]
+                        if host:
+                            adc = [adc[i] for i in keep]
                     if host:
-                        if len(adc) != len(pairs):
-                            raise ValueError('该档缺少同步的双通道 ADC')
                         series, metrics = position_series(pairs, position_from_adc(table, adc))
                     else:
-                        series, metrics = series_for(pairs, table)
-                    if run is ref and series['corrected_mm'] != model['series']['corrected_mm']:
-                        raise ValueError('标定档原始帧未复现已保存的位置表曲线')
+                        series, metrics = series_for(pairs, model.get('full_position_lut') or table)
                     series.setdefault('fit_mask', [True]*len(pairs))
                     series.setdefault('joined', [i>0 and p[0]==pairs[i-1][0] and p[4]==pairs[i-1][4]+1 for i,p in enumerate(pairs)])
+                    series, metrics = hall_error_plot_data(model, series=series, metrics=metrics)
+                    if run is ref and series['corrected_mm'] != reference_series['corrected_mm']:
+                        raise ValueError('标定档原始帧未复现已保存的位置表曲线')
                     view.update(series=series, metrics=metrics)
                 except _ERRORS as exc:
                     view['reason'] = str(exc)

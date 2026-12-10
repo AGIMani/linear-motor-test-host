@@ -109,10 +109,34 @@ def describe_pass(folder, speed, result):
 
 
 def run_sweep(job):
+    from prod_calibration import PositionNodeError
     from prod_report import save_json
     root = job.folder
     if job.resume:
         plan = load_plan(root)
+        # A saved reference pass may predate strict fine-node checks. Verify it
+        # before any further motion or final export, including a report-only resume.
+        if (root/PASS).is_file():
+            saved = read(root/PASS)
+            if saved['run_id'] != plan['run_id'] or saved['round_trip']['requested_mm_s'] != REFERENCE:
+                raise ValueError('霍尔基准档记录不属于当前三档任务')
+            raw = root/'原始数据'
+            meta = read(raw/'config.json')
+            if 'position_datum' in meta['config']:
+                from prod_position_lut import check_outbound_nodes
+                settings = pass_recipe(job.recipe, REFERENCE)['settings']
+                repaired = check_outbound_nodes(raw, meta['config'], settings['passive_current_limit_counts'],
+                                                simulated=meta.get('simulated', False))
+                if repaired:
+                    # Resume may read a median-only table committed by an older application.
+                    from prod_dynamic_sampling import read_analysis_force_rows
+                    from prod_workflow import combined_result
+                    rows = read_analysis_force_rows(raw/'force_points.csv')
+                    result = combined_result(raw, settings, rows, saved['round_trip']['planned_per_leg'],
+                                             meta['config'].get('arrival_mm', settings['hall_arrival_mm']))
+                    describe_pass(root, REFERENCE, result)
+                    saved['result'] = result
+                    save_json(root/PASS, saved)
     else:
         plan = dict(version=1, run_id=uuid4().hex, speeds_mm_s=list(SPEEDS),
                     hall_reference_speed_mm_s=REFERENCE, completed=[])
@@ -142,6 +166,8 @@ def run_sweep(job):
         else:
             try:
                 result = job.engine.measure(child)
+            except PositionNodeError:
+                raise  # The parent restarts the whole experiment on fresh data.
             except Exception as exc:
                 job.check()  # preserve the normal operator-stop state
                 raise RuntimeError(f'{child.label}：{exc}') from exc

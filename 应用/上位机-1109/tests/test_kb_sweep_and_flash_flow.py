@@ -1073,8 +1073,7 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
         datum = datum_for_zero(zero_rad)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            # Simulate 0 -> -16.95 mm where raw Hall reaches -15.60 mm at truth=-15.6 mm,
-            # then folds back to -15.35 mm between truth=-15.6 mm and -16.95 mm.
+            # The return leg folds near the far end; the outbound fine knots stay ordered.
             rows = []
             seq = 1
             t = 0.0
@@ -1083,7 +1082,7 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
                 ('return', [-16.95 + i * 0.05 for i in range(340)]),
             ):
                 for truth in xs:
-                    if truth >= -15.6:
+                    if direction == 'outbound' or truth >= -15.6:
                         raw = truth * 1.0 - 0.15 * math.sin(truth * 0.4)
                         if truth == 0.0:
                             raw = 0.0
@@ -1111,7 +1110,7 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
                 ),
             )
             settings = dict(passive_current_limit_counts=30.0)
-            for size, node in (('中电机', 5), ('大电机', 3)):
+            for size, node in (('中电机', 5), ('大电机', 3), ('小电机', 2)):
                 with self.subTest(size=size), self.assertRaisesRegex(ValueError, '回折.*缺少同步'):
                     make_result(folder, metadata, dict(motor_size=size, motor_id=node), settings)
 

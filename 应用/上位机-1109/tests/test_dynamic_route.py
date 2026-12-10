@@ -77,15 +77,16 @@ class RoutePlanTests(unittest.TestCase):
 
 
 class RouteCaptureTests(unittest.TestCase):
-    def run_capture(self, folder, end, mode='end', resume=None, stop_at=None, ends=None):
+    def run_capture(self, folder, end, mode='end', resume=None, stop_at=None, ends=None, check_nodes=False):
         clock=virtual.Clock(2000. if resume else 1000.)
         bench=virtual.VirtualBench(clock,ends)
         cfg=dict(config(end), **{KEY:mode})
-        cfg.update(speed_mm_s=1., actual_speed_mm_s=1.02, arrival_mm=.05, point_timeout_s=45.)
+        cfg.update(speed_mm_s=1., actual_speed_mm_s=1.02, arrival_mm=.05, point_timeout_s=45.,
+                   passive_current_limit_counts=30.)
         bench.value=starting_position(cfg)
         bench.position=bench.target=round(bench.value/6*4000*-1)
         run=DynamicCombinedCapture(bench,MECHANICS,cfg,folder,lambda:bench.halls,
-                                   lambda:None,lambda:None,resume=resume)
+                                   lambda:None,lambda:None,resume=resume,check_hall_nodes=check_nodes)
         bench.capture=run
         run.cancel=virtual.Cancel(clock)
         if stop_at:
@@ -96,6 +97,20 @@ class RouteCaptureTests(unittest.TestCase):
              patch('time.sleep',side_effect=clock.sleep):
             run.execute()
         return run,bench
+
+    def test_node_failure_stops_at_outbound_end_and_cleanup_fault_blocks_retry(self):
+        from prod_calibration import PositionNodeError
+        reason = PositionNodeError('霍尔位置表节点回折')
+        with tempfile.TemporaryDirectory() as name, patch('prod_position_lut.check_outbound_nodes', side_effect=reason):
+            folder = Path(name)/'初测'
+            with self.assertRaises(PositionNodeError):
+                self.run_capture(folder, -1.5, mode='zero', check_nodes=True)
+            self.assertEqual([s['direction'] for s in json.loads((folder/'segments.json').read_bytes())], ['outbound'])
+            self.assertEqual(json.loads((folder/'result.json').read_bytes())['state'], 'failed')
+            with patch('prod_dynamic_capture.wait_stopped', side_effect=RuntimeError('无反馈')):
+                failed, _ = self.run_capture(Path(name)/'停机异常', -1.5, mode='zero', check_nodes=True)
+            self.assertEqual(failed.state, 'failed')
+            self.assertIn('步进停止未确认', failed.error)
 
     def test_actual_capture_moves_to_zero_then_back_to_endpoint_with_same_force_sign(self):
         with tempfile.TemporaryDirectory() as name:

@@ -20,6 +20,7 @@ from bench_stepper import wait_stopped
 from bench_rs485 import force_before_zero
 from bench_travel import ManualMove, stable_scale
 from prod_analysis import located_force
+from prod_calibration import PositionNodeError
 from prod_dynamic_route import measuring_legs, require_start
 
 MODE = 'continuous_position_trigger'
@@ -143,8 +144,9 @@ class MissingPassiveCurrent(ValueError):
 
 
 class DynamicCombinedCapture(HallStepCapture):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, check_hall_nodes=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.check_hall_nodes = check_hall_nodes
         self.force_rows = [dict(row) for row in self.resume.force_rows] if self.resume is not None else []
         self.preview_samples = []
         self.capture_segment = self.resume.segment if self.resume is not None else 0
@@ -476,6 +478,28 @@ class DynamicCombinedCapture(HallStepCapture):
             self.cancel.wait(.005)
         self._process_events(final=True)
 
+    def _check_outbound_nodes(self):
+        from prod_position_lut import center_repair_note, check_outbound_nodes
+        # Wait for the right-hand ruler sample of the final Hall frames. The
+        # measuring move has already stopped, and the position trigger is disarmed.
+        if self.segments and self.segments[-1]['direction'] == 'outbound':
+            deadline = self.segments[-1]['continuous_end_mono_s'] + self.config['pair_gap_s']
+            while time.monotonic() < deadline:
+                self.check()
+                self.drain_raw()
+                self.cancel.wait(.01)
+            self.drain_raw()
+        try:
+            repaired = check_outbound_nodes(self.folder, self.config, self.config['passive_current_limit_counts'],
+                                            segments=self.segments)
+            if repaired:
+                self.log(center_repair_note(repaired))
+        except PositionNodeError:
+            raise
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            # Leave ordinary capture/fit diagnostics to the regular round-trip analysis.
+            self.log('去程节点暂无法核验，往返完成后复核：' + str(exc))
+
     def execute(self):
         c = self.config
         validate_dynamic_config(c, self.mechanics)
@@ -504,6 +528,7 @@ class DynamicCombinedCapture(HallStepCapture):
             endpoint='force paired at verified ruler positions; cruise qualification recorded separately')
         (self.folder/'config.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf8')
         self.last_seq = {role:s.seq for role,s in self.service.snapshot()[0].items()}
+        node_error = None
         try:
             if self.resume is not None:
                 from prod_dynamic_resume import append_points
@@ -527,9 +552,14 @@ class DynamicCombinedCapture(HallStepCapture):
                                 if d == direction and i > completed]
                         if plan:
                             self._leg(direction, target, plan)
+                        if direction == 'outbound' and self.check_hall_nodes:
+                            self._check_outbound_nodes()
             self.state = 'completed'
         except Stopped as exc:
             self.state, self.error = 'stopped', str(exc)
+        except PositionNodeError as exc:
+            node_error = exc
+            self.state, self.error = 'failed', str(exc)
         except Exception as exc:
             self.state, self.error = 'failed', str(exc)
         finally:
@@ -540,17 +570,20 @@ class DynamicCombinedCapture(HallStepCapture):
                 wait_stopped(self.service, allow_disabled=True)
             except Exception as exc:
                 self.service.stop_unconfirmed = True
+                node_error = None
                 self.state = 'failed'
                 self.error += '；步进停止未确认：'+str(exc)
             try:
                 self.release_dut()
             except Exception as exc:
+                node_error = None
                 self.state = 'failed'
                 self.error += '；关闭驱动失败：'+str(exc)
             try:
                 super().drain_raw()
                 self._process_events(final=True)
             except Exception as exc:
+                node_error = None
                 self.state = 'failed'
                 self.error += '；原始记录保存失败：'+str(exc)
             finally:
@@ -564,4 +597,6 @@ class DynamicCombinedCapture(HallStepCapture):
                         arrival_correction_history=c.get('arrival_correction_history', []),
                         processed_points=len(self.force_rows), skipped_count=0, skipped_points=[]))):
                 (self.folder/(name+'.json')).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf8')
+        if node_error is not None:
+            raise node_error
         return self.rows

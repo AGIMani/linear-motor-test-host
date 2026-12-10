@@ -9,17 +9,24 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-def validate_params(values):
-    from bench_hall_flash import validate_params as validate
-    return validate(values)
-
-
-def params_from_extrema(values):
-    from bench_hall_flash import params_from_extrema as calculate
-    return calculate(values)
-
+from prod_calibration import WeakHallSignalError, check_medium_hall_amplitudes
 from prod_report import save_json
 from prod_motion_origin import WORKPIECE_ZERO_TOLERANCE_MM, within_zero_tolerance
+
+
+def validate_params(values, motor_size=None):
+    from bench_hall_flash import validate_params as validate
+    values = validate(values)
+    check_medium_hall_amplitudes(values[2:], motor_size)
+    return values
+
+
+def params_from_extrema(values, motor_size=None):
+    from bench_hall_flash import params_from_extrema as calculate
+    smin, smax, cmin, cmax = values
+    if 0 <= smin <= smax <= 4095 and 0 <= cmin <= cmax <= 4095:
+        check_medium_hall_amplitudes(((smax-smin)/2, (cmax-cmin)/2), motor_size)
+    return calculate((smin, smax, cmin, cmax))
 
 
 class HallAdcPreflightError(ValueError):
@@ -121,7 +128,10 @@ class StrokeAdcCapture:
                 raise ValueError('全行程 ADC 存在过期反馈或采集中断')
             extrema=[min(r['sin_raw'] for r in rows),max(r['sin_raw'] for r in rows),
                      min(r['cos_raw'] for r in rows),max(r['cos_raw'] for r in rows)]
-            result.update(extrema=extrema,values=list(params_from_extrema(extrema)))
+            result['extrema'] = extrema
+            result['values'] = list(params_from_extrema(extrema, self.scope[1]))
+        except WeakHallSignalError as exc:
+            result.update(completed=False, error_code='weak_hall_signal', error=str(exc))
         except Exception as exc:
             result.update(completed=False,error=str(exc))
         save_json(self.folder/'ADC计算结果.json',result)
@@ -133,17 +143,23 @@ def load_stroke_parameters(results_root, identity, simulated):
     from prod_report import SUMMARY_DIR, category_names
     from prod_recipes import PROFILES, safe_name
 
+    serial, profile, node, travel = identity
     records = Path(results_root)/'台架定位'
     for folder in sorted(records.glob('全行程ADC_*'), reverse=True):
         try:
             record = json.loads((folder/'ADC计算结果.json').read_text(encoding='utf-8-sig'))
-            if (not isinstance(record, dict) or record.get('completed') is not True
-                    or record.get('simulated') is not simulated or record.get('error')
+            if (not isinstance(record, dict) or record.get('simulated') is not simulated
                     or not isinstance(record.get('scope'), list)
                     or tuple(record['scope'][:4]) != identity or type(record.get('node')) is not int
                     or record['node'] != identity[2] or type(record['scope'][2]) is not int
                     or type(record['scope'][3]) not in (int, float)
                     or type(record.get('samples')) is not int or record['samples'] < 10):
+                continue
+            if record.get('error_code') == 'weak_hall_signal':
+                # A newer full stroke observed the fault. Do not revive an older calibration.
+                params_from_extrema(record['extrema'], profile)
+                continue
+            if record.get('completed') is not True or record.get('error'):
                 continue
             extrema, values = record['extrema'], record['values']
             if not all(isinstance(group, list) and len(group) == 4 and
@@ -151,11 +167,13 @@ def load_stroke_parameters(results_root, identity, simulated):
                 continue
             if tuple(values) != params_from_extrema(extrema):
                 continue
+            check_medium_hall_amplitudes(values[2:], profile)
             return dict(record, folder=str(folder))
+        except WeakHallSignalError:
+            raise
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
 
-    serial, profile, node, travel = identity
     if profile not in PROFILES or node not in PROFILES[profile]['motor_ids']:
         return None
     workpiece = Path(results_root)/(('模拟_' if simulated else '') + safe_name(serial))
@@ -184,8 +202,10 @@ def load_stroke_parameters(results_root, identity, simulated):
             values = config['hall_parameters']
             if not isinstance(values, list) or not all(type(v) in (int, float) for v in values):
                 continue
-            return dict(values=list(validate_params(values)), folder=str(folder), scope=list(identity),
+            return dict(values=list(validate_params(values, profile)), folder=str(folder), scope=list(identity),
                         node=node, completed=True, simulated=simulated, record_source='flash_readback')
+        except WeakHallSignalError:
+            raise
         except (OSError, KeyError, ValueError, TypeError, OverflowError):
             continue
     return None
@@ -258,6 +278,13 @@ class HallSetupPanel:
         if not pending:
             for variable, value in zip(self.hall_setup_values, values):
                 variable.set(f'{value:.9g}')
+        try:
+            check_medium_hall_amplitudes(values[2:], self._profile_key())
+        except WeakHallSignalError as exc:
+            self.hall_flash_success.set('')
+            self._set_flash_verify('hall', 'failed', exc.summary)
+            return
+        if not pending:
             self._set_flash_verify('hall', 'done', tag+'板端 Flash 回读值')
         elif pack('<4f', *pending['values']) == pack('<4f', *values):
             self._set_flash_verify('hall', 'done', tag+'四参数 Flash 回读一致')
@@ -280,7 +307,7 @@ class HallSetupPanel:
             if not pending or pending['scope']!=scope or pending['simulated']!=self.simulate:
                 raise ValueError('请先恢复当前电机的已测参数，或走一个完整行程采集 ADC')
             self._check_hall_setup_motor(scope[2])
-            values=validate_params(pending['values'])
+            values=validate_params(pending['values'], scope[1])
         except Exception as exc:self.notify(str(exc));return
         details='\n'.join(f'{name}：{value:.9g}' for name,value in zip(
             ('Sin直流分量','Cos直流分量','Sin幅值（半峰峰值）','Cos幅值（半峰峰值）'),values))
@@ -328,6 +355,10 @@ class HallSetupPanel:
             if self.motor_connected():
                 self._check_hall_setup_motor(scope[2])
             record = load_stroke_parameters(self.results_root, scope[:4], self.simulate)
+        except WeakHallSignalError as exc:
+            self.hall_setup_status.set(str(exc))
+            self._set_flash_verify('hall', 'failed', exc.summary)
+            return '。' + str(exc)
         except (ValueError, TypeError, OSError, RuntimeError, StopIteration):
             return ''
         if record is None:
@@ -387,7 +418,8 @@ class HallSetupPanel:
         except Exception as exc:
             self.hall_setup_pending=None
             self.hall_setup_status.set('ADC 记录保存失败：'+str(exc))
-            self.notify(self.hall_setup_status.get());return
+            self.notify(self.hall_setup_status.get())
+            return self.hall_setup_status.get()
         if result['completed']:
             self.hall_setup_pending=dict(result,folder=str(capture.folder),scope=capture.scope)
             for var,value in zip(self.hall_setup_values,result['values']):var.set(f'{value:.9g}')
@@ -395,7 +427,11 @@ class HallSetupPanel:
         else:
             self.hall_setup_pending=None
             self.hall_setup_status.set('ADC 准备未完成：'+result['error'])
+            if result.get('error_code') == 'weak_hall_signal':
+                self._set_flash_verify('hall', 'failed', result['error'])
         self.log(self.hall_setup_status.get())
+        if not result['completed']:
+            return self.hall_setup_status.get()
 
     def _hall_setup_flash(self, save):
         if self.busy or self.closing:return
@@ -409,9 +445,14 @@ class HallSetupPanel:
                 if not pending or pending['scope']!=scope or pending['simulated']!=self.simulate:
                     raise ValueError('请先恢复当前电机的已测参数，或走一个完整行程采集 ADC')
                 if not self.hall_setup_power_off.get():raise ValueError('保存前请确认允许程序关闭驱动并校验电流')
-                values=validate_params(pending['values'])
+                values=validate_params(pending['values'], scope[1])
             else:values=None
             self.hall_setup_cancel.clear()
+        except WeakHallSignalError as exc:
+            self.hall_setup_status.set(str(exc))
+            self._set_flash_verify('hall', 'failed', exc.summary)
+            self.notify(str(exc))
+            return
         except Exception as exc:self.notify(str(exc));return
         self.hall_setup_status.set('正在下发并回读校验…' if save else '正在读取板端生效参数…')
         if save and hasattr(self, 'flash_verify_labels'):

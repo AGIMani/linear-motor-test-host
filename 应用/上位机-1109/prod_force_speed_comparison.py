@@ -170,6 +170,9 @@ def collect_runs(folder, recipe, simulated, *, data=None, current=None):
                          origin=active.get('origin', legacy.get('origin')), simulated=simulated)
             if current is not None:
                 entry['record'].update(state='completed', result=current)
+                if current.get('position_node_retests'):
+                    from prod_force_sweep import pass_recipe
+                    entry['recipe'] = pass_recipe(entry['recipe'], hall_result_speed(current))
                 entry['_exporting'] = True
             entries.append(entry)
         # Select the workpiece/route before isolating its latest complete sweep.

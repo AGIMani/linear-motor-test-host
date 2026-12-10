@@ -1,6 +1,7 @@
 """Exercise third-speed interruptions, quality rejection and report-only recovery offline."""
 import copy
 import csv
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -38,6 +39,62 @@ class SpeedSweepTests(unittest.TestCase):
         job=TestJob(self.engine,'hall',self.recipe,self.root,emit or (lambda *args:None),resume,speed_sweep=True)
         job.run();self.session.complete(job)
         return job
+
+    def stop_after_reference(self):
+        count = 0
+        wait = self.engine._wait
+
+        def interrupt(job):
+            nonlocal count
+            if job.speed == 3.:
+                count += 1
+                if count == 5:
+                    job.cancel.set()
+            return wait(job)
+
+        with patch.object(self.engine, '_wait', side_effect=interrupt):
+            self.assertEqual(self.execute().state, 'stopped')
+        self.assertTrue((self.root/PASS).is_file())
+
+    def test_rejected_legacy_reference_is_archived_before_lower_speed_capture(self):
+        from prod_report import csv_rows
+        self.stop_after_reference()
+        first_id = load_plan(self.root)['run_id']
+        path = self.root/'原始数据/position_lut_samples.csv'
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        for row in rows:
+            raw = float(row['raw_mm'])
+            if row['direction'] == 'outbound' and math.floor(raw*10 + .5) == -2:
+                row['truth_mm'] = raw + .3
+        csv_rows(path, rows)  # Reproduce a reference pass accepted by an older version.
+        events = []
+        job = self.execute(resume=True, emit=lambda *event: events.append(event))
+        self.assertEqual(job.state, 'completed', job.error)
+        self.assertEqual(job.node_retests, 1)
+        history = self.session.folder/'重要数据汇总/历史'
+        archives = list(history.glob('*/三档往返.json'))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(load_plan(archives[0].parent)['run_id'], first_id)
+        self.assertFalse((self.root/'三档往返.json').exists())
+        self.assertFalse(any(kind == 'force_pass' for kind, _ in events))
+        self.assertEqual([v['speed'] for kind, v in events if kind == 'hall_node_retry'], [.5])
+        self.assertEqual(read(self.root/'原始数据/config.json')['config']['speed_mm_s'], .5)
+        self.assertEqual([r['requested_mm_s'] for r in collect_runs(self.session.folder, self.recipe, True)], [.5])
+
+    def test_repairable_committed_reference_resumes_with_the_recomputed_board_table(self):
+        from test_position_lut import insert_repairable_step
+        self.stop_after_reference()
+        before = read(self.root/PASS)['result']['position_lut']
+        insert_repairable_step(self.root/'原始数据/position_lut_samples.csv')
+        job = self.execute(resume=True)
+        self.assertEqual(job.state, 'completed', job.error)
+        self.assertEqual(job.node_retests, 0)
+        table = job.result['position_lut']
+        self.assertNotEqual(before['crc32'], table['crc32'])
+        self.assertEqual(table['codes'][1:4], [-1, -1, 0])
+        self.assertEqual(table, read(self.root/PASS)['result']['position_lut'])
+        verify_exports(self.root, job.result)
 
     def test_operator_stop_on_third_pass_then_resume_only_that_pass(self):
         events=[];count=0;wait=self.engine._wait

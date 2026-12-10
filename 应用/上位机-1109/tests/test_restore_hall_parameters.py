@@ -10,7 +10,8 @@ APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP/'tools'), str(APP/'tests')]
 
 import test_sequence_power_consent as ui_fixture
-from prod_hall_setup import load_stroke_parameters
+from prod_calibration import WeakHallSignalError
+from prod_hall_setup import StrokeAdcCapture, load_stroke_parameters
 from prod_report import Workpiece
 
 
@@ -30,6 +31,54 @@ def archive(root, index, identity, *, simulated=True, **changes):
 
 
 class StrokeHistoryTests(unittest.TestCase):
+    def test_flat_medium_channel_cannot_be_restored_over_a_later_failed_stroke(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            identity = ('测试', 'medium', 2, -17.)
+            archive(root, 1, identity)
+            weak_extrema = (1636, 2985, 3224, 3228)
+            weak_values = (2310.5, 3226., 674.5, 2.)
+            archive(root, 2, identity, extrema=weak_extrema, values=weak_values)
+            with self.assertRaisesRegex(WeakHallSignalError, 'Cos 半峰峰值 2 '):
+                load_stroke_parameters(root, identity, True)
+
+            folder = root/'台架定位'/'全行程ADC_20261118_170000_000003'
+            capture = StrokeAdcCapture(folder, identity, 2, simulated=True)
+            capture.arm()
+            for i in range(20):
+                capture.note(Mock(telemetry_format='TLM3', sin_raw=weak_extrema[i % 2],
+                                  cos_raw=3226, seq=i+1, t=capture.started+i*.01,
+                                  host_s=i*.01, raw_hex=''))
+            result = capture.finish(True)
+            self.assertFalse(result['completed'])
+            self.assertNotIn('values', result)
+            self.assertEqual(result['extrema'], [1636, 2985, 3226, 3226])
+            self.assertEqual(len((folder/'raw_hall.csv').read_text(encoding='utf-8-sig').splitlines()), 21)
+            with self.assertRaisesRegex(WeakHallSignalError, 'Cos 半峰峰值 0 '):
+                load_stroke_parameters(root, identity, True)
+            archive(root, 4, identity)
+            self.assertEqual(tuple(load_stroke_parameters(root, identity, True)['values']), VALUES)
+
+    def test_real_measurement_rejects_weak_flash_before_positioning(self):
+        from prod_workflow import RealMeasurements
+        engine = Mock()
+        engine.can.read_hall_parameters.return_value = ((2310.5, 3226., 674.5, 2.), 1)
+        job = Mock(recipe=dict(profile='medium', motor_id=2, small_firmware=False,
+                               settings=dict(passive_current_limit_counts=30)))
+        with self.assertRaisesRegex(WeakHallSignalError, 'Cos 半峰峰值 2 '):
+            RealMeasurements._hall_capture(engine, job, {})
+        engine._move.assert_not_called()
+        engine.can.save_hall_parameters.assert_not_called()
+
+    def test_signal_check_identifies_either_medium_channel_and_accepts_resolvable_amplitudes(self):
+        from prod_hall_setup import validate_params
+        with self.assertRaisesRegex(WeakHallSignalError, 'Sin 半峰峰值 2 '):
+            validate_params((2310., 3226., 2., 674.5), '中电机')
+        for size, cos in [('中电机', 5.), ('小电机', 2.), ('大电机', 2.)]:
+            with self.subTest(size=size):
+                values = (2310., 3226., 674.5, cos)
+                self.assertEqual(validate_params(values, size), values)
+
     def test_latest_valid_capture_requires_the_four_identity_fields_and_mode(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -200,6 +249,25 @@ class RestoreHallParametersUITests(unittest.TestCase):
             app.hall_setup_save_button.invoke()
             confirm.assert_called_once()
         self.assertEqual(app.engine.hall_parameters, {})
+
+    def test_weak_medium_flash_is_visible_and_cannot_be_saved(self):
+        app = self.app
+        app.profile.set('中电机')
+        app.motor.set('2')
+        app.sim_motor_id = 2
+        values = (2310.5, 3226., 674.5, 2.)
+        scope = app._hall_setup_scope()
+        app._show_hall_flash_readback(values)
+        self.assertEqual([float(v.get()) for v in app.hall_setup_values], list(values))
+        self.assertEqual(app.flash_verify_state['hall'][0], 'failed')
+        self.assertIn('Cos 半峰峰值 2 ', app.flash_verify_state['hall'][1])
+        app.hall_setup_pending = dict(scope=scope, values=values, simulated=True, restored=True)
+        app.hall_setup_save_button.invoke()
+        self.assertIn('Cos 半峰峰值 2 ', app.notice.get())
+        app.hall_setup_power_off.set(True)
+        app._hall_setup_flash(True)
+        self.assertEqual(app.engine.hall_parameters, {})
+        self.assertIn('Cos 半峰峰值 2 ', app.hall_setup_status.get())
 
     def test_real_write_path_uses_verified_can_method_only_after_button_click(self):
         app = self.app

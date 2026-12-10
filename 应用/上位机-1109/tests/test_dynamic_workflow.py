@@ -16,7 +16,7 @@ from prod_config import DEFAULTS
 from prod_recipes import make_recipe, production_config
 from prod_workflow import RealMeasurements, SimMeasurements, TestJob, Cancelled, combined_result, force_result
 from prod_hall_preview import live_preview
-from prod_calibration import read_csv
+from prod_calibration import PositionNodeError, read_csv
 from prod_continue import _hall_resume
 
 MODE = 'continuous_position_trigger'
@@ -25,6 +25,175 @@ MODE = 'continuous_position_trigger'
 class ContinuousWorkflowTests(unittest.TestCase):
     def config(self):
         return copy.deepcopy(DEFAULTS)
+
+    def test_node_retests_acquire_fresh_frames_at_each_lower_speed(self):
+        import math
+        from prod_force_speed_comparison import collect_runs
+        from prod_report import SUMMARY_DIR, Workpiece, csv_rows
+        from prod_sequence import result_ready
+        from prod_workflow import NODE_FAILURE_FILE, check_hall_node_resume
+        from test_position_lut import insert_repairable_step
+        key = 'dynamic_force_speed_mm_s'
+        for rejected in (0, 1, 2, 3):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as name:
+                config = self.config()
+                recipe = make_recipe(config, 'medium', 2, 'node-retest', -16.95)
+                session = Workpiece(Path(name), recipe, simulate=True)
+                session.set_origin(0., 1)
+                folder = session.start('hall')
+                engine = SimMeasurements(config, delay=0)
+                events, captures = [], []
+
+                def inject_node(raw, *args, **kwargs):
+                    metadata = json.loads((raw/'config.json').read_bytes())
+                    cfg = metadata['config']
+                    captures.append((metadata['capture_segment'], cfg['speed_mm_s'], cfg['actual_speed_mm_s']))
+                    if len(captures) <= rejected:
+                        path = raw/'position_lut_samples.csv'
+                        rows = read_csv(path)
+                        for row in rows:
+                            x = float(row['raw_mm'])
+                            if row['direction'] == 'outbound' and math.floor(x*10 + .5) == -2:
+                                row['truth_mm'] = x + .3
+                        csv_rows(path, rows)
+                    else:
+                        insert_repairable_step(raw/'position_lut_samples.csv')
+                    return combined_result(raw, *args, **kwargs)
+
+                job = TestJob(engine, 'hall', recipe, folder, lambda *event: events.append(event))
+                with patch('prod_workflow.combined_result', side_effect=inject_node):
+                    job.run()
+                session.complete(job)
+                speeds = [1., .5, .1][:rejected+1]
+                actual = [1.02, .48, .12][:len(speeds)]
+                self.assertEqual(captures, list(zip([0]*len(speeds), speeds, actual)))
+                self.assertEqual(recipe['settings'][key], 1.)
+                self.assertEqual(session.data['recipe']['settings'][key], 1.)
+                archives = sorted((folder.parent/SUMMARY_DIR/'历史').glob('*'))
+                self.assertEqual(len(archives), len(speeds)-1)
+                for index, archived in enumerate(archives):
+                    failure = json.loads((archived/NODE_FAILURE_FILE).read_bytes())
+                    self.assertEqual((failure['attempt'], failure['speed_mm_s']), (index+1, speeds[index]))
+                    self.assertTrue((archived/'原始数据/position_lut_samples.csv').is_file())
+                self.assertEqual([v['speed'] for kind, v in events if kind == 'hall_node_retry'], speeds[1:])
+                saved = json.loads((folder/'测试配置.json').read_bytes())
+                self.assertEqual(saved['recipe']['settings'][key], speeds[-1])
+                if rejected < 3:
+                    self.assertEqual(job.state, 'completed', job.error)
+                    self.assertTrue(job.result['hall_fitted'])
+                    from prod_stage_flash import alignment_hall_table
+                    preview = json.loads((folder/'位置补偿表_0x0A下发预览.json').read_bytes())
+                    table = alignment_hall_table(job.result, session.recipe_for('hall'))
+                    self.assertEqual(preview['crc32'], table['crc32'])
+                    self.assertEqual(table['codes'][1:4], [-1, -1, 0])
+                    self.assertEqual(table['fine_offset_um'][1:4], [-50, -62, 33])
+                    ready, reason = result_ready('hall', job.result, folder)
+                    self.assertTrue(ready, reason)
+                    result = json.loads((folder/'结果.json').read_bytes())
+                    self.assertEqual(result['recipe']['settings'][key], speeds[-1])
+                    self.assertEqual(session.recipe_for('hall')['settings'][key], speeds[-1])
+                    self.assertEqual([r['requested_mm_s'] for r in collect_runs(session.folder, recipe, True)], [speeds[-1]])
+                else:
+                    self.assertEqual(job.state, 'failed')
+                    self.assertTrue(job.node_retests_exhausted)
+                    self.assertFalse(job.retryable)
+                    self.assertIn('第 3 轮（0.1 mm/s）', job.error)
+                    self.assertIn('节点回折', job.error)
+                    self.assertEqual(json.loads((folder/NODE_FAILURE_FILE).read_bytes())['attempt'], 3)
+                    self.assertFalse((folder/'位置补偿表_0x0A下发预览.json').exists())
+                    with self.assertRaisesRegex(ValueError, '重新开始实验 1'):
+                        check_hall_node_resume(folder)
+
+    def test_legacy_same_speed_checkpoint_and_custom_speeds_only_step_down(self):
+        from prod_force_sweep import KEY, pass_recipe
+        from prod_report import save_json
+        config = self.config()
+        base = make_recipe(config, 'medium', 2, 'node-resume', -16.95)
+        for initial, expected in ((1., [1., .5, .1]), (.5, [.5, .1]), (.1, [.1])):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as name:
+                folder = Path(name)/'位置补偿表数据'
+                recipe = pass_recipe(base, initial)
+                engine = SimMeasurements(config, delay=0)
+                save_json(folder/'测试配置.json', dict(recipe=recipe, force_zero=engine.force_zero_metadata(),
+                                                   position_node_retests=2))
+                job = TestJob(engine, 'hall', recipe, folder, lambda *_: None, resume=True)
+                attempts = []
+                def fail(attempt):
+                    attempts.append((attempt.resume, attempt.recipe['settings'][KEY]))
+                    raise PositionNodeError('霍尔位置表节点持平')
+                with patch.object(engine, 'measure', side_effect=fail):
+                    job.run()
+                self.assertEqual(attempts, list(zip([True]+[False]*(len(expected)-1), expected)))
+                self.assertEqual(job.state, 'failed')
+                self.assertTrue(job.node_retests_exhausted)
+
+    def test_stop_and_resume_at_retry_boundary_and_with_partial_frames(self):
+        from prod_force_sweep import KEY
+        from prod_report import Workpiece
+        config = self.config()
+        recipe = make_recipe(config, 'medium', 2, 'node-pause', -16.95)
+        with tempfile.TemporaryDirectory() as name:
+            session = Workpiece(Path(name), recipe, simulate=True)
+            session.set_origin(0., 1)
+            folder = session.start('hall')
+            engine = SimMeasurements(config, delay=0)
+            def stop_at_retry(kind, value):
+                if kind == 'hall_node_retry':
+                    first.cancel.set()
+
+            first = TestJob(engine, 'hall', recipe, folder, stop_at_retry)
+            with patch.object(engine, 'measure', side_effect=PositionNodeError('霍尔位置表节点持平')):
+                first.run()
+            session.complete(first)
+            self.assertEqual(first.state, 'stopped')
+            self.assertIsNone(_hall_resume(session, folder, recipe, True))
+            self.assertEqual(session.resume('hall'), folder)
+
+            def stop_after_point(kind, value):
+                if kind == 'point':
+                    partial.cancel.set()
+
+            partial = TestJob(engine, 'hall', recipe, folder, stop_after_point, resume=True)
+            partial.run()
+            session.complete(partial)
+            self.assertEqual(partial.state, 'stopped', partial.error)
+            self.assertEqual(partial.recipe['settings'][KEY], .5)
+            self.assertIsNotNone(_hall_resume(session, folder, recipe, True))
+            self.assertEqual(session.resume('hall'), folder)
+            resumed = TestJob(engine, 'hall', recipe, folder, lambda *_: None, resume=True)
+            finish = engine.measure
+            seen = []
+            def reject_half_speed(attempt):
+                speed = attempt.recipe['settings'][KEY]
+                seen.append((speed, attempt.resume))
+                if speed == .5:
+                    raise PositionNodeError('霍尔位置表节点持平')
+                return finish(attempt)
+
+            with patch.object(engine, 'measure', side_effect=reject_half_speed):
+                resumed.run()
+            self.assertEqual(resumed.state, 'completed', resumed.error)
+            self.assertEqual(seen, [(.5, True), (.1, False)])
+            self.assertEqual(resumed.result['position_node_retests'], 2)
+
+    def test_node_retry_respects_operator_stop_and_does_not_repeat_other_failures(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as name:
+                folder = Path(name)/'位置补偿表数据'
+                folder.mkdir()
+                config = self.config()
+                recipe = make_recipe(config, 'medium', 2, 'node-stop', -16.95)
+                engine = SimMeasurements(config, delay=0)
+                def emit(kind, value):
+                    if kind == 'hall_node_retry':
+                        job.cancel.set()
+                job = TestJob(engine, 'hall', recipe, folder, emit)
+                failure = PositionNodeError('节点持平') if stop else RuntimeError('采集通信中断')
+                with patch.object(engine, 'measure', side_effect=failure) as measure:
+                    job.run()
+                self.assertEqual(measure.call_count, 1)
+                self.assertEqual(job.state, 'stopped' if stop else 'failed')
+                self.assertEqual(job.node_retests, int(stop))
 
     def test_continuous_speed_is_independent_and_grid_fixed(self):
         config = self.config()
@@ -67,7 +236,7 @@ class ContinuousWorkflowTests(unittest.TestCase):
                  patch('bench_travel.stable_scale',return_value=SimpleNamespace(value=0.,reference_mm=100.,coordinate_sign=1)), \
                  patch('prod_dynamic_capture.DynamicCombinedCapture',return_value=capture) as factory, \
                  patch('prod_dynamic_sampling.measure_capacity',side_effect=[
-                     {'maximum_speed_mm_s':4.18}, {'maximum_speed_mm_s':.9}, {'maximum_speed_mm_s':4.18}]), \
+                     {'maximum_speed_mm_s':4.18}, {'maximum_speed_mm_s':.9}, {'maximum_speed_mm_s':4.18}]) as capacity, \
                  patch('prod_dynamic_sampling.save_report'), \
                  patch('bench_force_response.capture_force_response',side_effect=lambda *args,**kwargs:
                        nullcontext(dict(filter_active=25,rate_raw=640,status='active'))) as response_check, \
@@ -88,7 +257,39 @@ class ContinuousWorkflowTests(unittest.TestCase):
                 self.assertEqual(capture.execute.call_count,2)
                 self.assertEqual(response_check.call_count,3)
                 self.assertIs(response_check.call_args.args[0],bench.service)
-            saved = factory.call_args.args[2]
+                saved = factory.call_args.args[2]
+
+                # Run the worker through the hardware control path with simulated I/O.
+                bench.prepare_motion.reset_mock()
+                bench.prepare_motion.side_effect = lambda speed, **kw: (mechanics, mechanics.speed(speed)[1])
+                bench.service.force_zero_metadata.return_value = {'offset_N': 0.}
+                capacity.side_effect = None
+                capacity.return_value = {'maximum_speed_mm_s': 4.18}
+                factory.reset_mock()
+                move.reset_mock()
+                capture.execute.side_effect = PositionNodeError('霍尔位置表节点持平')
+                job = TestJob(engine, 'hall', job.recipe, Path(name)/'位置补偿表数据',
+                              lambda *_: None, fixed_hall_speed=True)
+                job.run()
+                self.assertEqual(job.state, 'failed', job.error)
+                self.assertTrue(job.node_retests_exhausted)
+                self.assertEqual([c.args[0] for c in bench.prepare_motion.call_args_list], [1., .5, .1])
+                self.assertTrue(all(c.kwargs == {'allow_lower_start_stop': True}
+                                    for c in bench.prepare_motion.call_args_list))
+                configs = [c.args[2] for c in factory.call_args_list]
+                self.assertEqual([cfg['actual_speed_mm_s'] for cfg in configs], [1.02, .48, .12])
+                self.assertEqual([c.args[1] for c in move.call_args_list], [0., 0., 0.])
+                self.assertTrue(all(c.kwargs['check_hall_nodes'] for c in factory.call_args_list))
+
+            previous_move = job.folder/'定位'
+            previous_move.mkdir()
+            def position_again(run, target):
+                run.folder.mkdir()
+                run.state = 'completed'
+            with patch('bench_travel.ManualMove.execute', autospec=True, side_effect=position_again) as positioning:
+                engine._move(job, 0.)
+                self.assertNotEqual(positioning.call_args.args[0].folder, previous_move)
+                self.assertTrue(previous_move.exists())
             self.assertEqual(saved['start_stop_adjustment'],adjustment)
             self.assertIsNot(saved['start_stop_adjustment'],adjustment)
             self.assertEqual(saved['speed_mm_s'],10.)

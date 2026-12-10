@@ -10,12 +10,57 @@ import time
 
 from prod_motion_origin import within_zero_tolerance
 from prod_analysis import roundtrip_pairs, pair_summary, fit_thrust, write_csv, PAIR_FIELDS, STATUS_OUTSIDE_COMMON
-from prod_calibration import analyze_capture, medium_hall_return_note
+from prod_calibration import (PositionNodeError, WeakHallSignalError, analyze_capture,
+                              check_medium_hall_amplitudes, medium_hall_return_note)
 from prod_hall_preview import preview_point, restore_preview
 from prod_recipes import TASKS, validate_task
 from prod_vector_scan import simulated_passive_force
-from prod_report import save_json, csv_rows, export_measurement, record_layout
+from prod_report import archive_category, save_json, csv_rows, export_measurement, record_layout
 from prod_checkpoint import ThrustCheckpoint, thrust_result
+
+
+NODE_RETEST_SPEEDS = (.5, .1)
+NODE_FAILURE_FILE = '节点检查失败.json'
+
+
+def hall_node_attempt(recipe, setup):
+    from prod_force_sweep import KEY
+    initial = setup.get('position_node_initial_speed_mm_s', recipe['settings'][KEY])
+    if type(initial) not in (int, float) or not math.isfinite(initial) or initial <= 0:
+        raise ValueError('实验 1 节点重测的起始速度记录无效')
+    speeds = (initial, *(speed for speed in NODE_RETEST_SPEEDS if speed < initial))
+    retries = setup.get('position_node_retests', 0)
+    if type(retries) is not int:
+        raise ValueError('实验 1 自动重测次数记录无效')
+    if 'position_node_initial_speed_mm_s' not in setup:
+        # Older checkpoints counted up to three repeats, all at the original speed.
+        if not 0 <= retries <= 3:
+            raise ValueError('实验 1 自动重测次数记录无效')
+        return speeds, 0
+    if not 1 <= retries < len(speeds) or setup['recipe']['settings'][KEY] != speeds[retries]:
+        raise ValueError('实验 1 节点重测的档次与保存的采集速度不一致')
+    return speeds, retries
+
+
+def pending_hall_node_retry(folder):
+    """A scheduled lower-speed attempt can be stopped before its raw capture starts."""
+    raw = Path(folder)/'原始数据'
+    setup_file = Path(folder)/'测试配置.json'
+    if raw.exists() or not setup_file.is_file():
+        return False
+    setup = json.loads(setup_file.read_text(encoding='utf-8-sig'))
+    if 'position_node_initial_speed_mm_s' not in setup:
+        return False
+    check_hall_node_resume(folder)
+    hall_node_attempt(setup['recipe'], setup)
+    return True
+
+
+def check_hall_node_resume(folder):
+    failure = Path(folder)/NODE_FAILURE_FILE
+    if failure.is_file():
+        reason = json.loads(failure.read_text(encoding='utf-8-sig'))['reason']
+        raise ValueError(f'{reason}。本轮去程节点已判失败，请重新开始实验 1。')
 
 
 class Cancelled(RuntimeError):
@@ -80,11 +125,17 @@ class TestJob(threading.Thread):
         self.stop_worker = None
         self.stop_errors = []
         self.retryable = task not in ('hall', 'elec_alignment', 'thrust_scan')
+        self.node_retests = 0
+        self.node_speeds = ()
+        self.node_retests_exhausted = False
 
     def log(self, message):
         self.emit('log', str(message))
 
     def status(self, message, current=0, total=0):
+        if self.node_retests:
+            speed = self.node_speeds[self.node_retests]
+            message = f'实验 1 自动重测 {self.node_retests}/{len(self.node_speeds)-1} · {speed:g} mm/s · {message}'
         self.emit('progress', dict(task=self.task, message=message, current=current, total=total))
 
     def check(self):
@@ -267,6 +318,55 @@ class TestJob(threading.Thread):
             raise ValueError('八矢量往返采样不完整，每个角度去、回程均需至少七个有效匀速位置')
         return result
 
+    def _measure_hall(self):
+        from prod_force_sweep import pass_recipe, run_sweep
+        setup_path = self.folder/'测试配置.json'
+        setup = json.loads(setup_path.read_text(encoding='utf-8-sig'))
+        self.node_speeds, self.node_retests = hall_node_attempt(self.recipe, setup)
+        if self.resume:
+            check_hall_node_resume(self.folder)
+            if self.node_retests:
+                self.recipe = pass_recipe(self.recipe, self.node_speeds[self.node_retests])
+                if pending_hall_node_retry(self.folder):
+                    self.resume = False
+        while True:
+            self.check()
+            speed = self.node_speeds[self.node_retests]
+            try:
+                result = run_sweep(self) if self.speed_sweep else self.engine.measure(self)
+            except PositionNodeError as exc:
+                reason = str(exc)
+                attempt = self.node_retests + 1
+                save_json(self.folder/NODE_FAILURE_FILE, dict(attempt=attempt, speed_mm_s=speed, reason=reason))
+                self.log(f'实验 1 第 {attempt} 轮（{speed:g} mm/s）节点检查失败。{reason}')
+                self.check()
+                if attempt == len(self.node_speeds):
+                    self.node_retests_exhausted = True
+                    raise ValueError(f'实验 1 第 {attempt} 轮（{speed:g} mm/s）节点检查仍失败，停止实验。{reason}') from exc
+            else:
+                if self.node_retests:
+                    result.update(position_node_retests=self.node_retests,
+                                  position_node_initial_speed_mm_s=self.node_speeds[0], recipe=self.recipe)
+                return result
+
+            # Reject the entire capture (including all passes of a resumed legacy sweep).
+            archived = archive_category(self.folder)
+            self.folder.mkdir()
+            self.node_retests += 1
+            next_speed = self.node_speeds[self.node_retests]
+            self.recipe = pass_recipe(self.recipe, next_speed)
+            setup.pop('force_speeds_mm_s', None)
+            setup.pop('hall_reference_speed_mm_s', None)
+            setup.update(recipe=self.recipe, position_node_initial_speed_mm_s=self.node_speeds[0],
+                         position_node_retests=self.node_retests)
+            save_json(setup_path, setup)
+            self.speed_sweep = False
+            self.resume = False
+            self.active_run = None
+            message = f'{reason}。实验 1 从 {speed:g} 降至 {next_speed:g} mm/s，重新定位并测量（重测 {self.node_retests}/{len(self.node_speeds)-1}）。'
+            self.log(f'{message} 上一轮记录已保存至 {archived}')
+            self.emit('hall_node_retry', dict(message=message, speed=next_speed))
+
     def run(self):
         self.measurement_started = time.monotonic()
         self.state = 'running'
@@ -289,22 +389,20 @@ class TestJob(threading.Thread):
                     reuse_setup = not empty_angle
                     if reuse_setup:
                         validate_force_zero_resume(self.folder, force_zero)
-            export_recipe = self.recipe
             plan_settings = {}
             if self.speed_sweep:
                 from prod_force_sweep import SPEEDS, REFERENCE, pass_recipe
-                export_recipe = pass_recipe(self.recipe, REFERENCE)
+                self.recipe = pass_recipe(self.recipe, REFERENCE)
                 plan_settings = dict(force_speeds_mm_s=list(SPEEDS), hall_reference_speed_mm_s=REFERENCE)
             if not reuse_setup:
-                save_json(self.folder/'测试配置.json', dict(recipe=export_recipe,task=self.task,
+                save_json(self.folder/'测试配置.json', dict(recipe=self.recipe,task=self.task,
                           simulated=self.engine.simulated,force_zero=force_zero,**plan_settings))
             if self.task == 'elec_alignment':
                 self.result = self._vector_scan()
             elif self.task == 'thrust_scan':
                 self.result = self._thrust_scan()
-            elif self.speed_sweep:
-                from prod_force_sweep import run_sweep
-                self.result = run_sweep(self)
+            elif self.task == 'hall':
+                self.result = self._measure_hall()
             else:
                 self.result = self.engine.measure(self)
             self.result['force_zero'] = force_zero
@@ -313,7 +411,7 @@ class TestJob(threading.Thread):
             if self.task in ('elec_alignment', 'thrust_scan'):
                 save_json(self.folder/'结果.json', self.result)
             else:
-                export_measurement(self.folder,self.task,self.result,export_recipe,self.engine.simulated)
+                export_measurement(self.folder,self.task,self.result,self.recipe,self.engine.simulated)
             self.check()
             if self.speed_sweep:
                 from prod_sequence import result_ready
@@ -565,7 +663,10 @@ def finish_result(task, result):
                              f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
         if result.get('position_lut'):
             table = result['position_lut']
-            result['summary'] = (f"0.1 mm 查表 · {len(table['offset_um'])} 个节点 · 去程 RMSE "
+            nodes = f"{len(table['offset_um'])} 个节点"
+            if full_table := result.get('full_position_lut'):
+                nodes = f"本地 {full_table['count']} 点，组 10 下发前 {table['count']} 点"
+            result['summary'] = (f"0.1 mm 查表 · {nodes} · 去程 RMSE "
                                  f"{out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
                                  f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
         if result.get('host_adc_path'):
@@ -594,17 +695,35 @@ def finish_result(task, result):
 
 def refresh_hall_result(folder,result,settings):
     """Recompute derived views of a saved result read-only; never rewrite captured ADC."""
+    from prod_position_lut import recorded_lut_point_limit
     result=copy.deepcopy(spatial_hall_result(result, folder))
     try:
-        fresh=finish_result('hall',analyze_capture(Path(folder)/'原始数据','hall',settings))
-        for key in ('position_lut', 'host_adc_path', 'alignment_position_lut', 'firmware_lut_metrics', 'rail_end_truncation',
+        saved_fit = any(result.get(k) for k in ('position_lut', 'alignment_position_lut', 'host_adc_path'))
+        fresh = analyze_capture(Path(folder)/'原始数据', 'hall', settings, lut_point_limit=recorded_lut_point_limit(result),
+                                size_by_stroke='lut_requested_points' in result or not saved_fit)
+        fresh = finish_result('hall', fresh)
+        for key in ('position_lut', 'host_adc_path', 'alignment_position_lut', 'lut_point_limit', 'lut_requested_points',
+                    'full_position_lut', 'firmware_lut_metrics', 'rail_end_truncation',
                     'validation_stroke_mm', 'coefficients', 'firmware_coefficients', 'board_coefficients',
                     'board_firmware_coefficients', 'parameter_reference', 'board_replay_max_difference_mm',
-                    'metrics_absolute', 'phase_coverage_cycles', 'hall_partial_fit', 'fit_scope', 'hall_fit_error'):
+                    'metrics_absolute', 'phase_coverage_cycles', 'hall_partial_fit', 'fit_scope', 'hall_fit_error', 'hall_node_error'):
             if key not in fresh:
                 result.pop(key, None)
         result.update(fresh)
         result['hall_fitted']=True;result['hall_quality_valid']=fresh['quality_valid']
+    except (PositionNodeError, WeakHallSignalError) as exc:
+        # Keep the independent force measurement and capture identity when reopening history.
+        for key in ('position_lut', 'alignment_position_lut', 'host_adc_path', 'lut_point_limit', 'lut_requested_points',
+                    'full_position_lut', 'metrics', 'series',
+                    'firmware_lut_metrics', 'rail_end_truncation', 'validation_stroke_mm',
+                    'coefficients', 'firmware_coefficients', 'board_coefficients', 'board_firmware_coefficients'):
+            result.pop(key, None)
+        result.update(exc.capture, hall_fitted=False, hall_quality_valid=False, quality_valid=False,
+                      hall_fit_error=str(exc), notes=[str(exc)], summary=str(exc))
+        if isinstance(exc, PositionNodeError):
+            result['hall_node_error'] = True
+        else:
+            result.pop('hall_node_error', None)
     except (OSError,ValueError,KeyError,TypeError) as exc:
         from prod_calibration import reference_hall_result
         if result.get('metrics'):
@@ -658,6 +777,8 @@ def combined_result(folder,settings,force_rows,expected,tolerance,*,fit_hall=Tru
         result=finish_result('hall',analyze_capture(folder,'hall',settings))
         result['hall_fitted']=True
         result['hall_quality_valid']=result['quality_valid']
+    except PositionNodeError:
+        raise
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result=dict(getattr(exc, 'capture', {}), hall_fitted=False, hall_quality_valid=False,
                     hall_fit_error=str(exc), notes=['霍尔位置标定失败：'+str(exc)],
@@ -732,8 +853,9 @@ class RealMeasurements:
         self.bench.mechanics().check_position(target)
         mechanics,_ = self.bench.prepare_motion(cfg['speed_mm_s'])
         job.status(f'正在定位到 {target:g} mm')
-        if job.resume or (getattr(job,'speed',None) is not None and (job.folder/label).exists()):
-            # Do not collide with the 定位 folder of the interrupted attempt.
+        repeated = getattr(job, 'speed', None) is not None or getattr(job, 'node_retests', 0)
+        if job.resume or (repeated and (job.folder/label).exists()):
+            # A pending retry may already have positioning logs but no raw capture yet.
             label=f"{label}_续测{datetime.now().strftime('%H%M%S_%f')}"
         class CheckedMove(ManualMove):
             def check(inner):
@@ -781,7 +903,12 @@ class RealMeasurements:
         job.status('读取测力变送器当前滤波和采样档位…')
         with capture_force_response(self.bench.service, job.check, job.log,
                 record=record_response) as response:
-            return self._hall_capture(job, response)
+            try:
+                return self._hall_capture(job, response)
+            except PositionNodeError as exc:
+                # Finish the normal force-response postcheck before permitting new motion.
+                node_error = exc
+        raise node_error
 
     def _hall_capture(self, job, response):
         from prod_dynamic_capture import DynamicCombinedCapture, validate_dynamic_config, MODE
@@ -798,6 +925,7 @@ class RealMeasurements:
         board_values, board_source = self.can.read_hall_parameters()
         if board_source != 1:
             raise RuntimeError('板端尚未使用 Flash 霍尔参数；请先走完整行程采 ADC，再下发保存到 Flash 并校验')
+        check_medium_hall_amplitudes(board_values[2:], recipe['profile'])
         profile=profile_with_params(profile,board_values)
         # The production fit consumes raw Sin/Cos.  Do not reject it merely
         # because the board-reported angle includes its existing nonlinear
@@ -891,7 +1019,8 @@ class RealMeasurements:
             job.emit('point',dict(task=job.task,row=preview_point(row,run.preview_samples,
                 asdict(profile),run.force_rows[-1],current_limit=limit,require_raw_frames=True)))
         run=DynamicCombinedCapture(self.bench.service,mechanics,cfg,job.folder/'原始数据',
-                            hall_history,check,self.can.disable_dut,job.log,point,resume=resume)
+                            hall_history,check,self.can.disable_dut,job.log,point,resume=resume,
+                             check_hall_nodes='position_datum' in cfg and getattr(job, 'fit_hall', True))
         run.cancel=job.cancel;job.active_run=run
         # A rejected preflight must not overwrite the previous segment's proof.
         # Mark an actual capture attempt before any resumed files can be changed.

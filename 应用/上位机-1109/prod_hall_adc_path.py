@@ -66,7 +66,7 @@ def _outbound_zero(pairs, adc, table, start_mm):
     return dict(frames=len(indices), scale_mm=scale, projected_mm=projected, offset_mm=offset)
 
 
-def fit_path(pairs, adc, config, *, motor_size=None):
+def fit_path(pairs, adc, config, *, motor_size=None, retained_prefix=False):
     """Fit only outbound measurements, in consecutive magnetic-scale bins."""
     groups = {}
     for sample, reading in zip(pairs, adc, strict=True):
@@ -77,7 +77,7 @@ def fit_path(pairs, adc, config, *, motor_size=None):
     bins = [groups[index] for index in sorted(groups)]
     centers = [np.median(samples, axis=0) for samples in bins]
     medium = is_medium_hall_motor(config.get('motor_size'), config.get('source_motor_size'), motor_size)
-    if medium and len(centers) >= 2:
+    if (medium or retained_prefix) and len(centers) >= 2:
         # Quantized samples can have identical component medians in neighboring
         # bins. Only those knots use the mean of their own measured ADC frames.
         tied = np.flatnonzero(np.all(np.diff(np.asarray(centers)[:, 1:], axis=0) == 0, axis=1))

@@ -27,6 +27,23 @@ def save_json(file, value):
     temporary.replace(file)
 
 
+def archive_category(folder):
+    """Keep a full measurement attempt before creating its replacement."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return
+    if not any(folder.iterdir()):
+        folder.rmdir()
+        return
+    target = folder.parent/SUMMARY_DIR/'历史'/f"{folder.name}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.rename(target)
+    except OSError as exc:
+        raise ValueError(f"无法归档上一轮“{folder.name}”（文件可能被 Excel/看图软件占用，请关闭后重试）：{exc}") from exc
+    return target
+
+
 def csv_rows(file, rows, fields=None):
     rows = list(rows)
     fields = fields or (list(rows[0]) if rows else [])
@@ -441,9 +458,17 @@ def workpiece_flash_rows(folder, info):
 
     hall_profile = hall_res.get('profile') or {}
     if hall_rec.get('state') == 'completed' and hall_profile:
+        from prod_calibration import WeakHallSignalError, check_medium_hall_amplitudes, hall_result_profile
+        status = '✓ 已写入 Flash 并校验'
+        amplitudes = [hall_profile.get(k) for k in ('sin_amplitude', 'cos_amplitude')]
+        if all(isinstance(a, (int, float)) for a in amplitudes):
+            try:
+                check_medium_hall_amplitudes(amplitudes, hall_result_profile(hall_res, info.get('recipe')))
+            except WeakHallSignalError as exc:
+                status = '✗ ' + exc.summary
         rows.append((
             '基础霍尔四参数（0x20E 组 6）',
-            '✓ 已写入 Flash 并校验',
+            status,
             f"SIN 零偏/幅值={_fmt(hall_profile.get('sin_offset'))}/{_fmt(hall_profile.get('sin_amplitude'))}，"
             f"COS 零偏/幅值={_fmt(hall_profile.get('cos_offset'))}/{_fmt(hall_profile.get('cos_amplitude'))} counts",
             str(hall_rec.get('finished') or '—'),
@@ -1234,8 +1259,8 @@ class Workpiece:
                         if note and note not in result.get('summary', ''):
                             result = dict(result, summary=result.get('summary', '')+'\n'+note, limits_configured=False)
                             save_json(result_file, result)
-                        if note and (not result.get('alignment_position_lut') or not all(
-                                (task_folder/name).is_file() for name in ('位置补偿表.csv', '位置补偿表_0x0A下发预览.json'))):
+                        if not result.get('alignment_position_lut') or not all(
+                                (task_folder/name).is_file() for name in ('位置补偿表.csv', '位置补偿表_0x0A下发预览.json')):
                             from prod_stage_flash import alignment_hall_table
                             try:
                                 table = alignment_hall_table(result, obj.recipe_for(task), task_folder, simulated=obj.simulate)
@@ -1323,33 +1348,19 @@ class Workpiece:
             from prod_force_sweep import load_plan
             load_plan(folder)  # At a speed boundary the next pass may have no raw file yet.
         elif task=='hall':
-            points=folder/'原始数据'/'hall_step_points.csv'
-            if not points.is_file():
-                raise ValueError('未找到霍尔联测断点；上次没有完成任何测点，请重新开始测量')
-            with points.open(encoding='utf-8-sig',newline='') as handle:
-                if not list(csv.DictReader(handle)):
-                    raise ValueError('上次没有完成任何测点，不能从断点继续')
+            from prod_workflow import pending_hall_node_retry
+            if not pending_hall_node_retry(folder):
+                points=folder/'原始数据'/'hall_step_points.csv'
+                if not points.is_file():
+                    raise ValueError('未找到霍尔联测断点；上次没有完成任何测点，请重新开始测量')
+                with points.open(encoding='utf-8-sig',newline='') as handle:
+                    if not list(csv.DictReader(handle)):
+                        raise ValueError('上次没有完成任何测点，不能从断点继续')
         from prod_timing import prepare_timed_resume
         prepare_timed_resume(record)
         record.update(state='running',error='',attempts=record.get('attempts',1)+1)
         self._save_measurement_change(task if task == 'hall' else None)
         return folder
-
-    def _archive_category(self, folder):
-        """Keep the previous fixed-name category before a brand-new run."""
-        folder = Path(folder)
-        if not folder.is_dir():
-            return
-        if not any(folder.iterdir()):
-            folder.rmdir()
-            return
-        target = self.folder/SUMMARY_DIR/'历史'/f"{folder.name}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            folder.replace(target)
-        except OSError as exc:
-            raise ValueError(f"无法归档上一轮“{folder.name}”（文件可能被 Excel/看图软件占用，请关闭后重试）：{exc}") from exc
-        return target
 
     def set_origin(self,reference_mm,axis_sign,motion_origin=None):
         self._preserve_legacy_context()
@@ -1376,14 +1387,14 @@ class Workpiece:
             # Fixed names mean a new run replaces the category; keep the previous
             # attempt under 重要数据汇总/历史 instead of deleting it.
             for name in category_names(task):
-                archived = self._archive_category(self.folder/name)
+                archived = archive_category(self.folder/name)
                 if archived is not None and archived_context is not None and previous.get('folder') == name:
                     archived_context['folder'] = str(archived.relative_to(self.folder))
                     self.data.setdefault('measurement_history', []).append(archived_context)
             if task == 'hall':
                 # Force and Hall are one experiment, exported into two folders.
                 # Remove the old force tables from the active report immediately.
-                self._archive_category(self.folder/FORCE_DIR)
+                archive_category(self.folder/FORCE_DIR)
             folder.mkdir(parents=True, exist_ok=True)
             self.data['measurements'][task] = dict(
                 state='running', standalone=standalone, title={**LEGACY_TASKS,**TASKS}[task], folder=CATEGORY[task],
@@ -1419,6 +1430,8 @@ class Workpiece:
             record.pop('current_retest_active', None)
         record.update(state=job.state, error=job.error, finished=datetime.now().isoformat(timespec='seconds'),
                       result=job.result, quality_valid=bool(job.result and job.result.get('quality_valid', False)))
+        if job.task == 'hall' and job.state == 'completed' and (job.result or {}).get('position_node_retests'):
+            record['recipe'] = copy.deepcopy(job.result['recipe'])
         self._save_measurement_change(job.task)
         if job.task == 'elec_alignment':
             job.result = record['result']
@@ -1725,10 +1738,12 @@ class Workpiece:
                 if result.get('position_lut'):
                     table = result['position_lut']
                     if is_direct_table(table):
+                        local = result.get('full_position_lut') or table
                         parts.append(
-                            f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {table['count']} 个节点："
-                            f"测试结果曲线与 RMSE 采用 0.001 mm（1 µm）实测精细差值展示；下发板端 Flash 组 10（<code>0x0A</code>）"
-                            f"按 0.1 mm/码 int8 编码（载荷 {table['count']} B，CRC32=<code>0x{int(table['crc32']):08X}</code>），回程独立验证。</p>"
+                            f"<p>本地位置表共 {local['count']} 点，间距 0.1 mm，板端零角 {table['zero_rad']:.8g} rad。"
+                            f"曲线与 RMSE 采用 1 µm 精细补偿，使用独立回程验证。板端 Flash 组 10（<code>0x0A</code>）"
+                            f"从零点下发 {table['count']} 点，每码 0.1 mm，载荷 {table['count']} B，"
+                            f"CRC32=<code>0x{int(table['crc32']):08X}</code>。</p>"
                         )
                     else:
                         parts.append(f"<p>板端零角 {table['zero_rad']:.8g} rad，0.1 mm 间距，共 {len(table['offset_um'])} 个位置节点。去程按磁栅减原始霍尔位置制表，回程独立验证。</p>")
@@ -2021,14 +2036,12 @@ def nine_point_html(result):
 
 def recover_folded_hall(folder, result, recipe, simulated):
     """Recover a single-speed folded capture from its own unmodified measurements."""
-    from prod_calibration import medium_hall_result
     from prod_hall_adc_path import PATH_ERROR, TABLE_FILE
     trimmed = bool((result.get('rail_end_truncation') or {}).get('applied'))
     error = result.get('hall_fit_error') or ''
-    medium = medium_hall_result(result, recipe)
     failed_fold = result.get('hall_fitted') is False and (
         any('回折' in note for note in result.get('notes', []))
-        or (medium and (error == PATH_ERROR or error.startswith(('双通道位置回程验证超限。', '两路霍尔 ADC 在相隔至少')))))
+        or error == PATH_ERROR or error.startswith(('双通道位置回程验证超限。', '两路霍尔 ADC 在相隔至少')))
     if (not (trimmed or failed_fold) or result.get('host_adc_path') or result.get('speed_sweep')
             or result.get('recipe') != recipe or result.get('simulated') is not simulated):
         return result
@@ -2092,16 +2105,17 @@ def recover_folded_hall(folder, result, recipe, simulated):
     return fresh
 
 
-def write_direct_position_table(folder, table):
-    fine_list = table.get('fine_offset_um') or [c * 100 for c in table['codes']]
+def write_direct_position_table(folder, table, full_table=None):
+    local = full_table or table
+    fine_list = local.get('fine_offset_um') or [c * 100 for c in local['codes']]
     csv_rows(folder/'位置补偿表.csv', [
-        dict(节点=i, 霍尔原始位置mm=knot_raw_mm(table, i),
+        dict(节点=i, 霍尔原始位置mm=knot_raw_mm(local, i),
              实测精细补偿mm=round(f_um * 0.001, 4), 实测精细补偿um=f_um,
-             精细对应磁栅位置mm=round(knot_raw_mm(table, i) + f_um * 0.001, 4),
-             偏移码_0p1mm每码=c, 下发补偿量mm=round(c * 0.1, 1),
-             对应磁栅位置mm=round(knot_raw_mm(table, i) + c * 0.1, 4),
-             去程实测帧数=n)
-        for i, (c, f_um, n) in enumerate(zip(table['codes'], fine_list, table['outbound_counts']))
+             精细对应磁栅位置mm=round(knot_raw_mm(local, i) + f_um * 0.001, 4),
+             偏移码_0p1mm每码=c, 下发补偿量mm=round(c * 0.1, 1) if i < table['count'] else '',
+             对应磁栅位置mm=round(knot_raw_mm(local, i) + c * 0.1, 4),
+             去程实测帧数=n, 补偿来源='去程实测' if n else '沿用末档', 列入组10='是' if i < table['count'] else '否')
+        for i, (c, f_um, n) in enumerate(zip(local['codes'], fine_list, local['outbound_counts'], strict=True))
     ])
     preview = dict(schema=table.get('schema'), enable=table['enable'], count=table['count'],
                    wire_bytes=table['count'], unit_mm_per_code=0.1, codes=table['codes'],
@@ -2126,7 +2140,7 @@ def export_measurement(folder, task, result, recipe, simulated):
     if task == 'hall' and (result.get('position_lut') or result.get('alignment_position_lut')):
         table = result.get('position_lut') or result['alignment_position_lut']
         if is_direct_table(table):
-            write_direct_position_table(folder, table)
+            write_direct_position_table(folder, table, result.get('full_position_lut'))
         elif is_delta_table(table):
             steps_um = [table['base_um'], *table['delta_um']]
             csv_rows(folder/'位置补偿表.csv', [
@@ -2585,11 +2599,13 @@ def _hall_segmented_curves(series, direction, fitted):
     return pos, before, after
 
 
-def _draw_hall_position_axes(axes, result, position_runs=None):
+def _draw_hall_position_axes(axes, result, position_runs=None, *, show_rmse=False):
     if position_runs is not None:
         _draw_hall_speed_errors(axes, position_runs)
         return
-    s = result.get('series') or {}
+    from prod_position_lut import hall_error_plot_data
+    s, metrics = hall_error_plot_data(result)
+    scope = (result.get('alignment_position_lut') or result.get('position_lut') or {}).get('alignment_range')
     directions = s.get('direction', [])
     fitted = s.get('fit_mask', [True] * len(directions))
     corrected_label = '修正后（局部拟合）' if result.get('hall_partial_fit') else '修正后'
@@ -2608,6 +2624,15 @@ def _draw_hall_position_axes(axes, result, position_runs=None):
             if any(math.isfinite(v) for v in after_err):
                 view.plot(xs, after_err, '-', color=after_color, linewidth=1.6, zorder=3, label=corrected_label)
             view.margins(x=0.015, y=0.14)
+        if scope:
+            start, end = scope['stroke_mm']
+            view.set_xlim(*sorted((start, end)))
+            label += f'（{start:g} 至 {end:g} mm）'
+        if scope or show_rmse:
+            values = metrics.get('outbound' if direction == 'outbound' else 'return_validation') or {}
+            rmse = _finite_values([(values.get(stage) or {}).get('rmse_mm') for stage in ('before', 'after')])
+            if len(rmse) == 2:
+                label += f' · RMSE {rmse[0]:.4f} → {rmse[1]:.4f} mm'
         view.set(title=label, xlabel='磁栅真值 / mm', ylabel='位置误差 / mm')
     if not s:
         axes[0].text(.5, .5, '霍尔未完成有效拟合，见原始数据及说明', ha='center', transform=axes[0].transAxes)
@@ -2623,19 +2648,13 @@ def _hall_position_image(result, position_runs=None):
         fig = Figure(figsize=(10, 6.8 if position_runs is not None else 4.8), layout='constrained')
         axes = fig.subplots(2, 1)
         if position_runs is None:
-            _draw_hall_position_axes(axes, result)
+            _draw_hall_position_axes(axes, result, show_rmse=True)
         else:
             _draw_hall_speed_errors(axes, position_runs, tag_speeds=True)
-        for view, key in zip(axes, ('outbound', 'return_validation')):
+        for view in axes:
             view.grid(color='#dce5ee', alpha=.55, linewidth=0.75)
             if position_runs is not None:
                 continue
-            metrics = (result.get('metrics') or {}).get(key) or {}
-            before = (metrics.get('before') or {}).get('rmse_mm')
-            after = (metrics.get('after') or {}).get('rmse_mm')
-            rmse = _finite_values((before, after))
-            if len(rmse) == 2:
-                view.set_title(f"{view.get_title()} · RMSE {rmse[0]:.4f} → {rmse[1]:.4f} mm")
             view.legend(loc='best', frameon=True, framealpha=0.92, edgecolor='#cbd5e1', fontsize=9)
         buffer = BytesIO()
         fig.savefig(buffer, format='svg' if position_runs is not None else 'png', dpi=112)

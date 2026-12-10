@@ -265,6 +265,8 @@ def _alignment_ended(session, record):
 
 
 def _hall_resume(session, folder, recipe, simulated):
+    from prod_workflow import check_hall_node_resume, hall_node_attempt, pending_hall_node_retry
+    check_hall_node_resume(folder)
     from prod_hall_setup import validate_params
     from prod_dynamic_resume import load_resume
     from prod_force_sweep import PLAN, resume_source, pass_recipe
@@ -274,13 +276,19 @@ def _hall_resume(session, folder, recipe, simulated):
             return None  # No committed point yet; run the normal Flash and origin checks.
         folder, speed = source
         recipe = pass_recipe(recipe, speed)
+    elif (folder/'测试配置.json').is_file():
+        speeds, retries = hall_node_attempt(recipe, _json(folder, '测试配置.json'))
+        if retries:
+            if pending_hall_node_retry(folder):
+                return None
+            recipe = pass_recipe(recipe, speeds[retries])
     raw = _path(folder, '原始数据', required=False)
     capture = _json(raw, 'config.json')
     profile = capture.get('hall_position', {}).get('profile', {})
     if profile.get('motor_size') != recipe['motor_size'] or profile.get('pitch_mm') != recipe['nominal_pitch_mm']:
         raise ValueError('霍尔断点的电机规格或极距与原工件不一致')
     values = tuple(validate_params([profile[key] for key in
-                    ('sin_offset', 'cos_offset', 'sin_amplitude', 'cos_amplitude')]))
+                    ('sin_offset', 'cos_offset', 'sin_amplitude', 'cos_amplitude')], recipe['profile']))
     origin = _origin(session, 'hall')
     expected = dict(start_mm=recipe['start_mm'], end_mm=recipe['end_mm'], cycles=1,
                     step_mm=.3, combined_force_hall=True,

@@ -153,7 +153,7 @@ class ConfirmCheckbutton(tk.Frame):
 class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
     def __init__(self, config=None, simulate=False, results=None):
         super().__init__()
-        self.title('生产测试上位机 1.3' + (' · 模拟模式' if simulate else ''))
+        self.title('生产测试上位机 1.3.1' + (' · 模拟模式' if simulate else ''))
         self.geometry('1360x900'); self.minsize(1100, 740)
         self.configure(bg=BG)
         self.config_data = copy.deepcopy(config or load_config()[0])
@@ -1073,6 +1073,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                     if record.get('folder') and result.get('calibration_schema') not in VECTOR_SCHEMAS else [])
             self.clear_charts(v);v['progress']['value']=100 if record.get('state')=='completed' else 0
             v['status'].set({'completed':'已恢复结果','failed':'上次失败，可续测','stopped':'上次中断，可续测'}.get(record.get('state'),'尚未测试'))
+            if task == 'hall' and result.get('hall_node_error'):
+                v['status'].set('节点检查失败')
             v['result'].set(self.result_text(task,result) if result.get('summary') else record.get('error') or '尚未测试')
             if record.get('state')=='completed' and result:self.draw_result(task,result)
             elif task=='phase_hall' and self.phase_rows:v['pwm_current'].set_rows(self.phase_rows)
@@ -1441,7 +1443,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             self._sequence_invalidate_firmware_check()
         self._measurement_view_generation += 1
         generation = self._measurement_view_generation
-        display_events = {'progress', 'point', 'kb_curve', 'force_pass', 'position_datum', 'phase_status', 'phase_point',
+        display_events = {'progress', 'point', 'kb_curve', 'force_pass', 'hall_node_retry', 'position_datum', 'phase_status', 'phase_point',
                           'alignment_status', 'alignment_point'}
         def emit(kind, value):
             if kind in display_events:
@@ -1464,7 +1466,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             dynamic_actual=resolve_speed(dynamic_speed, self.config_data['bench']['mechanics'])['actual_mm_s']
             from prod_dynamic_route import route_label
             dynamic_route=route_label(production_config(self.config_data))
-            speed_text = f'设定 {dynamic_speed:g} mm/s（实际指令 {dynamic_actual:g} mm/s），往返一次'
+            speed_text = f'首轮设定 {dynamic_speed:g} mm/s（实际指令 {dynamic_actual:g} mm/s），往返一次'
             for task,v in self.views.items():
                 if task == 'hall':
                     detail=f'{dynamic_route} · {speed_text} · 磁栅每 0.3 mm 即时单次读力'
@@ -1766,8 +1768,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 self.auto_stroke_phase=None;self._end_hall_stroke(False)
         else:
             self.auto_stroke_phase=None
-            self._end_hall_stroke(True)
-            self.move_status.set(f'{self._auto_position_label()}往返完成：去程目标 {length:g} mm，回程已到工件零点')
+            adc_error = self._end_hall_stroke(True)
+            message = f'{self._auto_position_label()}往返完成：去程目标 {length:g} mm，回程已到工件零点'
+            self.move_status.set(message + ('。' + adc_error if adc_error else ''))
             self.notify(self.move_status.get())
 
     def _set_zero_reference(self, automatic=False, verify_current=False, already_stopped=False, *, sequence_owned=False):
@@ -1967,7 +1970,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         from prod_position_protocol import extract_current_comp_groups
         record = self.session.data['measurements'].get('hall') or {}
         if record.get('state') != 'completed' or not record.get('folder'):
-            raise ValueError('请先完成本工件 1 mm/s 的齿槽力、摩擦力与霍尔位置查表实验')
+            raise ValueError('请先完成本工件的实验 1，取得有效的霍尔位置补偿表')
         phase_record = self.session.data['measurements'].get('phase_hall') or {}
         if phase_record.get('state') != 'completed' or not phase_record.get('folder'):
             raise ValueError('请先完成本工件的“电流对霍尔影响”实验')
@@ -2928,6 +2931,10 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             detail = job.error+partial+'\n已采集记录保存在本项文件夹，可在查明原因后重测'+hint
             if job.task == 'elec_alignment':
                 detail = job.error if point_pause else job.error+'\n有效测点已保留。可点击本项的“继续”恢复断点。'
+            if getattr(job, 'node_retests_exhausted', False):
+                detail = job.error + '\n前几轮原始记录在工件目录的“重要数据汇总/历史”，最后一轮在本项文件夹。'
+                if getattr(job, 'sequence_token', None) is None:
+                    messagebox.showerror('实验 1 节点检查失败', detail, parent=self)
             v['result'].set(detail);self.notify(job.error)
         self.refresh_records()
         if job.task=='hall':
@@ -3151,10 +3158,12 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         chart=self.views[task]['chart'];series=[];xlabel='位置 / mm';ylabel='力 / N'
         if task=='hall':
             from prod_calibration import reference_hall_result
+            from prod_position_lut import hall_error_plot_data
             from prod_report import _hall_segmented_curves
             result=self._hall_result_for_display(result)
             result=reference_hall_result(result)
-            ylabel='误差 / mm';s=result.get('series',dict(direction=[],position_mm=[],raw_mm=[],corrected_mm=[]))
+            ylabel='误差 / mm'
+            s, _ = hall_error_plot_data(result)
             fitted=s.get('fit_mask',[True]*len(s.get('direction',[])))
             recipe = self.session.recipe_for(task) if getattr(self, 'session', None) else None
             speed = hall_result_speed(result, recipe)
@@ -3357,6 +3366,16 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 self.session.data['measurements']['hall']['position_datum'] = value
                 self.session.save()
                 self._set_flash_verify('zero', 'done', '已在工件磁栅零点重新核对板端组 7')
+            elif kind=='hall_node_retry':
+                self._live_force_speed = value['speed']
+                message = value['message']
+                view = self.views['hall']
+                self.live_points['hall'] = []
+                self.clear_charts(view)
+                view['result'].set(message)
+                view['status'].set(message)
+                view['progress']['value'] = 0
+                self.notify(message)
             elif kind=='force_pass':
                 self._live_force_speed=value['speed']
                 self.live_points['hall']=[]

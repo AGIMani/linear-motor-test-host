@@ -6,9 +6,9 @@ import math
 import struct
 
 from prod_continue import _core
-from prod_calibration import medium_hall_result
+from prod_calibration import hall_result_profile, hall_return_limits
 from prod_hall_adc_path import verified_result
-from prod_position_lut import alignment_prefix_table, alignment_stroke, ensure_lut_table
+from prod_position_lut import alignment_prefix_table, alignment_stroke, ensure_lut_table, recorded_lut_point_limit
 from prod_position_protocol import extract_current_comp_groups, valid_elec_lut
 
 STAGE_SOURCES = {'phase_hall': ('hall',), 'elec_alignment': ('hall', 'phase_hall'),
@@ -19,12 +19,12 @@ GROUP_KEYS = {'hall': 'position_lut_group10', 'phase_hall': 'current_comp_groups
 
 def phase_uses_scale(result, recipe):
     """Phase-current scans position the stepper by the bench scale and sample raw Hall ADC."""
-    return bool(result.get('host_adc_path')) and medium_hall_result(result, recipe)
+    return bool(result.get('host_adc_path') and hall_result_profile(result, recipe))
 
 
 def has_limited_hall(result, recipe):
-    return (phase_uses_scale(result, recipe) or
-            bool((result.get('position_lut') or {}).get('alignment_range')) and medium_hall_result(result, recipe))
+    scoped = result.get('host_adc_path') or (result.get('position_lut') or {}).get('alignment_range')
+    return bool(scoped and hall_result_profile(result, recipe))
 
 
 def uses_scoped_alignment(task, session):
@@ -47,7 +47,7 @@ def _phase_scale_reference(result, recipe, simulated, zero):
             or table['node'] != recipe['motor_id'] or result['validation_stroke_mm'] != stroke
             or (result.get('recipe') and _core(result['recipe']) != _core(recipe))
             or result.get('simulated', simulated) is not simulated):
-        raise ValueError('本工件的中电机双通道霍尔位置表、行程或实测回程记录不匹配')
+        raise ValueError('本工件的双通道霍尔位置表、行程或实测回程记录不匹配')
     if (not zero or zero.get('from_flash') != 1 or zero.get('datum') != table['datum']
             or not isinstance(zero.get('zero_rad'), (float, int))
             or not math.isclose(zero['zero_rad'], table['zero_rad'], rel_tol=0., abs_tol=1e-5)):
@@ -72,17 +72,22 @@ def alignment_hall_table(result, recipe, folder=None, *, simulated=None):
     if not has_limited_hall(result, recipe):
         return board_hall_table(result)
     if not result.get('hall_fitted') or (result.get('recipe') and _core(result['recipe']) != _core(recipe)):
-        raise ValueError('中电机霍尔实测数据与本工件节点或行程不匹配')
+        raise ValueError('霍尔实测数据与本工件规格、节点或行程不匹配')
+    point_limit = recorded_lut_point_limit(result)
+    size_by_stroke = 'lut_requested_points' in result
     host = result.get('host_adc_path')
     if host:
         if (not verified_result(result) or host['node'] != recipe['motor_id']
                 or result['validation_stroke_mm'] != [recipe['start_mm'], recipe['end_mm']]):
-            raise ValueError('中电机双通道表与本工件节点、行程或回程验证不匹配')
+            raise ValueError('双通道霍尔表与本工件节点、行程或回程验证不匹配')
         from prod_kb_sweep import SWEEP_ARRIVAL_MM
         series = result['series']
         pairs = list(zip(*(series[k] for k in ('direction', 'raw_mm', 'position_mm', 'hall_mono_s', 'hall_seq')), strict=True))
         table = alignment_prefix_table(pairs, dict(start_mm=recipe['start_mm'], end_mm=recipe['end_mm'],
-                                      position_zero_rad=host['zero_rad'], position_datum=host['datum']), SWEEP_ARRIVAL_MM)
+                                      position_zero_rad=host['zero_rad'], position_datum=host['datum']), SWEEP_ARRIVAL_MM,
+                                      return_limits=hall_return_limits(recipe['settings'], recipe['profile']),
+                                      segment_starts=series.get('hall_segment_starts', ()), point_limit=point_limit,
+                                      size_by_stroke=size_by_stroke)
         if result.get('alignment_position_lut') is not None and result['alignment_position_lut'] != table:
             raise ValueError('保存的局部板表与本工件实测位置不一致')
     else:
@@ -95,9 +100,13 @@ def alignment_hall_table(result, recipe, folder=None, *, simulated=None):
         capture = json.loads((raw/'config.json').read_text('utf-8-sig'))
         if simulated is not None and capture.get('simulated') is not simulated:
             raise ValueError('用于局部板表的原始采集与本工件运行模式不一致')
-        fresh = analyze_capture(raw, 'hall', recipe['settings'])
+        fresh = analyze_capture(raw, 'hall', recipe['settings'], lut_point_limit=point_limit, size_by_stroke=size_by_stroke)
         replay_table = fresh.get('alignment_position_lut') or fresh.get('position_lut')
+        if 'hall_segment_starts' not in result.get('series', {}):
+            # Older saved series have no segment boundaries; the raw replay still checks the entire table.
+            fresh.get('series', {}).pop('hall_segment_starts', None)
         if (table != replay_table or capture['config']['can_motor_id'] != recipe['motor_id']
+                or hall_result_profile(fresh, recipe) != recipe['profile']
                 or any(fresh.get(key) != result.get(key) for key in ('host_adc_path', 'series', 'comparison_frame'))):
             raise ValueError('保存的霍尔位置与原始磁栅、板端遥测重放不一致')
     return table
@@ -284,7 +293,7 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
                 if not simulated:
                     check_hall_normalization(can, hall)
                 if task == 'elec_alignment':
-                    receipt['alignment_range'] = table['alignment_range']
+                    receipt.update(alignment_range=table['alignment_range'], profile=recipe['profile'])
             else:
                 table = board_hall_table(hall)
             group10, zero = _verify_lut(can, table, zero_receipt, simulated_flash, node)
@@ -317,7 +326,7 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
             alignment_stroke(recipe, prior)
             if not simulated:
                 check_hall_normalization(can, records['hall']['result'])
-            receipt['alignment_range'] = prior['alignment_range']
+            receipt.update(alignment_range=prior['alignment_range'], profile=recipe['profile'])
         receipt['elec_kb_group9'] = _verify_kb(can, records['elec_alignment']['result'], simulated_flash, recipe, limit)
     now = datetime.now().isoformat(sep=' ', timespec='microseconds')
     for source in STAGE_SOURCES[task]:

@@ -334,7 +334,7 @@ class SequencePanel(AutoZeroPreparation):
                 or (scope[1] == 'small') != request['small']):
             return
         from prod_hall_setup import validate_params
-        try: values = tuple(validate_params(pending['values']))
+        try: values = tuple(validate_params(pending['values'], scope[1]))
         except (ValueError, TypeError, KeyError): return
         self.sequence_hall_handoff = dict(request=request, pending=pending, scope=scope,
             values=values, channel=str(self.can.channel), client=self.can.client)
@@ -1120,7 +1120,7 @@ class SequencePanel(AutoZeroPreparation):
                 if source == 1:
                     from prod_hall_setup import validate_params
                     try:
-                        values = validate_params(values)
+                        values = validate_params(values, scope[1])
                         pending = self.hall_setup_pending
                         if self.sequence_resume and self.sequence_resume_hall_parameters is not None:
                             # A resumed capture must retain its own saved ADC calibration,
@@ -1685,7 +1685,7 @@ class SequencePanel(AutoZeroPreparation):
         names = {'lut': '组10 霍尔位置查表', 'comp': '组2～5 电流补偿', 'kb': '组9 电角度 K/B'}
         hall_record = session.data['measurements'].get('hall') or {}
         scale_phase = task == 'phase_hall' and phase_uses_scale(hall_record.get('result') or {}, recipe)
-        message = ('正在核对中电机双通道霍尔位置表与板端组 7 零点…' if scale_phase else
+        message = ('正在核对双通道霍尔位置表与板端组 7 零点…' if scale_phase else
                    '正在下发或复核' + '、'.join(names[key] for key in keys) + '…')
         self.sequence_status.set(message)
         self.log(message)
