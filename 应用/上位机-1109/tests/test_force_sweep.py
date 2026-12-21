@@ -126,13 +126,15 @@ class SpeedSweepTests(unittest.TestCase):
         svg = ElementTree.parse(self.root/'测量曲线.svg', parser=ElementTree.XMLParser(
             target=ElementTree.TreeBuilder(insert_comments=True)))
         for direction in ('outbound', 'return'):
-            axis = svg.find(f".//*[@id='hall-position-{direction}-by-speed']")
+            axis = svg.find(f".//*[@id='board-position-{direction}']")
             self.assertIsNotNone(axis)
             labels = [node.text for node in axis.iter() if node.tag is ElementTree.Comment]
-            for speed in ('0.5→0.48', '1→1.02', '3'):
-                for stage in ('修正前', '修正后'):
-                    self.assertTrue(any(f'{speed} mm/s · {stage}' in text for text in labels), (speed, stage))
-        self.assertIn('不同速度的霍尔位置误差', self.session.report_path().read_text(encoding='utf-8'))
+            self.assertFalse(any('修正后' in text for text in labels))
+        html=self.session.report_path().read_text(encoding='utf-8')
+        self.assertNotIn('全行程板端位置误差',html)
+        self.assertIn('组 10 位置下发表',html)
+        self.assertIn('尚无板端复测',html)
+        self.assertNotIn('不同速度的霍尔位置误差',html)
         import prod_force_speed_comparison as charts
         charts_path=(self.session.folder/ROUNDTRIP_RELATIVE_PNG).with_suffix('.json')
         with patch.object(charts,'ROUNDTRIP_RELATIVE_PNG',charts.RELATIVE_PNG.replace('.png','_missing.png')):

@@ -17,9 +17,6 @@ PARTIAL_CYCLE_HALL_MOTOR_IDS = frozenset((1, 2, 4, 5))
 
 
 def hall_table_filename(result):
-    if result.get('host_adc_path'):
-        from prod_hall_adc_path import TABLE_FILE
-        return TABLE_FILE
     return '位置补偿表.csv' if result.get('position_lut') else '六参数.csv'
 
 
@@ -214,7 +211,7 @@ def prepare_points(points, samples, profile, current_limit=30., *, require_raw_f
 def reference_hall_result(result):
     """Use the same workpiece input for curves AND parameters; migrate old board fits once."""
     result=copy.deepcopy(result)
-    if result.get('position_lut') or result.get('host_adc_path'):return result
+    if result.get('position_lut'):return result
     series=result.get('series')
     if not series or not series.get('raw_mm'):return result
     raw=np.asarray(series.get('raw_absolute_mm',series['raw_mm']),dtype=float)
@@ -458,7 +455,7 @@ class HallFitError(ValueError):
 
 
 class PositionNodeError(HallFitError):
-    """Two adjacent fine Hall knots fail strict ordering in the direction of travel."""
+    """A retained Hall knot or ruler interval fails the monotonicity check."""
 
 
 class WeakHallSignalError(HallFitError):
@@ -470,7 +467,8 @@ class WeakHallSignalError(HallFitError):
                          '请核对对应霍尔通道的接线和板端 ADC 输入，恢复后重新走一个完整行程并下发校验。')
 
 
-def analyze_capture(folder, task, settings, *, lut_point_limit=None, size_by_stroke=True):
+def analyze_capture(folder, task, settings, *, lut_point_limit=None, size_by_stroke=True,
+                    legacy_prefix=False, medium_cos=True, extend_to_hall=True):
     folder = Path(folder)
     metadata = json.loads((folder/'config.json').read_text(encoding='utf-8-sig'))
     acquisition_mode = metadata.get('config', {}).get('acquisition_mode')
@@ -524,7 +522,9 @@ def analyze_capture(folder, task, settings, *, lut_point_limit=None, size_by_str
     try:
         if 'position_datum' in capture_config:
             from prod_position_lut import make_result
-            result = make_result(folder, metadata, profile, settings, lut_point_limit=lut_point_limit, size_by_stroke=size_by_stroke)
+            result = make_result(folder, metadata, profile, settings, lut_point_limit=lut_point_limit,
+                                 size_by_stroke=size_by_stroke, legacy_prefix=legacy_prefix, medium_cos=medium_cos,
+                                 extend_to_hall=extend_to_hall)
         else:
             matrix, truth, phases, directions = prepare_points(points, samples, profile,
                 float(settings['passive_current_limit_counts']), require_raw_frames=not metadata.get('simulated',False),
@@ -552,7 +552,7 @@ def analyze_capture(folder, task, settings, *, lut_point_limit=None, size_by_str
         definition='magnetic_truth_mm = magnetic_relative_mm',
         raw_definition='source Hall position with angle_sign already applied; one outbound zero shared by both legs',
         method='captured workpiece coordinates; no fitted direction, scale or return-leg zero adjustment')
-    if result.get('position_lut') or result.get('host_adc_path'):
+    if result.get('position_lut'):
         result['comparison_frame'] = dict(version=3, definition='板端未补偿位置、同一时刻磁栅工件真值',
                                           datum=capture_config['position_datum'])
     return result

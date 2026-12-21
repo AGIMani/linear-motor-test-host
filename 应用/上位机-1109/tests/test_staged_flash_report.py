@@ -56,8 +56,28 @@ class StagedFlashReportTests(unittest.TestCase):
     def test_pending_groups_name_the_correct_stage(self):
         rows = self.rows()
         self.assertChecked(rows, [])
-        for group, stage in [(10, 2), (2, 3), (9, 4)]:
+        self.assertIn('实验 1 后', rows[10][0])
+        for group, stage in [(2, 3), (9, 4)]:
             self.assertIn('实验 '+str(stage), rows[group][0])
+
+    def test_after_hall_position_check_includes_medium_cos_and_reads_old_timestamp(self):
+        from prod_report import workpiece_flash_rows
+        for profile in ('small','large'):
+            self.info['recipe']['profile'] = profile
+            html = _flash_verification_html(self.folder, self.info)
+            self.assertNotIn('和组 13', html)
+            self.assertIn('下发并回读组 10，回读一致且安全检查通过后自动全行程复测，复测通过后自动进入实验 2', html)
+        self.info['recipe']['profile'] = 'medium'
+        self.assertIn('下发并回读组 10 和组 13，两表回读一致且安全检查通过后自动全行程复测，复测通过后自动进入实验 2',
+                      _flash_verification_html(self.folder, self.info))
+        rows = workpiece_flash_rows(self.folder, self.info)
+        for key in ('lut', 'cos'):
+            self.assertIn('实验 1 后', rows[key][1])
+        lut = dict(self.lut, before_stage2_at=self.stamp)
+        summary = self.rows(self.staged(position_lut_group10=lut))[10][1]
+        self.assertIn('实验 1 后', summary)
+        self.assertIn(self.stamp, summary)
+        self.assertNotIn('实验 2 前', summary)
 
     def test_each_group_has_independent_confirmation_and_timestamp(self):
         for group, key, payload in [(10, 'position_lut_group10', self.lut),

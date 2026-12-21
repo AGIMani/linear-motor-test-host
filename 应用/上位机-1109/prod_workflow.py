@@ -402,13 +402,17 @@ class TestJob(threading.Thread):
             elif self.task == 'thrust_scan':
                 self.result = self._thrust_scan()
             elif self.task == 'hall':
-                self.result = self._measure_hall()
+                if getattr(self, 'board_check', None):
+                    from prod_board_position import run_validation
+                    self.result = run_validation(self)
+                else:
+                    self.result = self._measure_hall()
             else:
                 self.result = self.engine.measure(self)
             self.result['force_zero'] = force_zero
             self.check()
             self.status('正在保存曲线与结果…')
-            if self.task in ('elec_alignment', 'thrust_scan'):
+            if self.task in ('elec_alignment', 'thrust_scan') or getattr(self,'board_check', None):
                 save_json(self.folder/'结果.json', self.result)
             else:
                 export_measurement(self.folder,self.task,self.result,self.recipe,self.engine.simulated)
@@ -666,12 +670,7 @@ def finish_result(task, result):
             nodes = f"{len(table['offset_um'])} 个节点"
             if full_table := result.get('full_position_lut'):
                 nodes = f"本地 {full_table['count']} 点，组 10 下发前 {table['count']} 点"
-            result['summary'] = (f"0.1 mm 查表 · {nodes} · 去程 RMSE "
-                                 f"{out['before']['rmse_mm']:.4f} → {out['after']['rmse_mm']:.4f} mm\n"
-                                 f"回程独立验证 RMSE {back['before']['rmse_mm']:.4f} → {back['after']['rmse_mm']:.4f} mm")
-        if result.get('host_adc_path'):
-            result['summary'] = (f"上位机双通道位置标定 · {len(result['host_adc_path']['position_mm'])} 个节点\n"
-                                 + result['summary'] + '\n本次标定用于上位机测量和报告。板端使用独立的一维表协议。')
+            result['summary'] = f"组 10 位置表 · {nodes} · 步距 0.1 mm"
         board_table = result.get('alignment_position_lut') or result.get('position_lut') or {}
         if limited := board_table.get('alignment_range'):
             start, end = limited['stroke_mm']
@@ -681,10 +680,10 @@ def finish_result(task, result):
             result['summary'] += (
                 f"\n实际霍尔覆盖 去程 {coverage.get('outbound', 0):.3f} 周期、"
                 f"回程 {coverage.get('return', 0):.3f} 周期：已按有效测点完成局部拟合")
-        if note := medium_hall_return_note(result):
+        if not result.get('position_lut') and (note := medium_hall_return_note(result)):
             result['summary'] += '\n'+note
         elif not result['limits_configured']:
-            result['notes'].append('未配置产品误差公差；显示测量与验证结果，不判定产品合格')
+            result['notes'].append('未配置产品误差公差，不判定产品合格')
         if result.get('skipped_count'):
             result['summary'] += f"\n已跳过 {result['skipped_count']} 个测点；曲线与拟合仅使用有效采样"
         if result.get('hall_missing_count'):
@@ -695,15 +694,16 @@ def finish_result(task, result):
 
 def refresh_hall_result(folder,result,settings):
     """Recompute derived views of a saved result read-only; never rewrite captured ADC."""
-    from prod_position_lut import recorded_lut_point_limit
+    from prod_position_lut import recorded_lut_point_limit, recorded_review_options
     result=copy.deepcopy(spatial_hall_result(result, folder))
     try:
         saved_fit = any(result.get(k) for k in ('position_lut', 'alignment_position_lut', 'host_adc_path'))
         fresh = analyze_capture(Path(folder)/'原始数据', 'hall', settings, lut_point_limit=recorded_lut_point_limit(result),
-                                size_by_stroke='lut_requested_points' in result or not saved_fit)
+                                size_by_stroke='lut_requested_points' in result or not saved_fit,
+                                **(recorded_review_options(result) if saved_fit else {}))
         fresh = finish_result('hall', fresh)
         for key in ('position_lut', 'host_adc_path', 'alignment_position_lut', 'lut_point_limit', 'lut_requested_points',
-                    'full_position_lut', 'firmware_lut_metrics', 'rail_end_truncation',
+                    'full_position_lut', 'lut_hall_points', 'group10_review', 'firmware_lut_metrics', 'rail_end_truncation',
                     'validation_stroke_mm', 'coefficients', 'firmware_coefficients', 'board_coefficients',
                     'board_firmware_coefficients', 'parameter_reference', 'board_replay_max_difference_mm',
                     'metrics_absolute', 'phase_coverage_cycles', 'hall_partial_fit', 'fit_scope', 'hall_fit_error', 'hall_node_error'):
@@ -714,7 +714,7 @@ def refresh_hall_result(folder,result,settings):
     except (PositionNodeError, WeakHallSignalError) as exc:
         # Keep the independent force measurement and capture identity when reopening history.
         for key in ('position_lut', 'alignment_position_lut', 'host_adc_path', 'lut_point_limit', 'lut_requested_points',
-                    'full_position_lut', 'metrics', 'series',
+                    'full_position_lut', 'lut_hall_points', 'group10_review', 'metrics', 'series',
                     'firmware_lut_metrics', 'rail_end_truncation', 'validation_stroke_mm',
                     'coefficients', 'firmware_coefficients', 'board_coefficients', 'board_firmware_coefficients'):
             result.pop(key, None)
@@ -922,9 +922,15 @@ class RealMeasurements:
         small_hall_firmware = bool(recipe['small_firmware'] or
                                    (recipe['profile'] == 'small' and recipe['motor_id'] == 2))
         profile=source_profile(recipe['motor_id'],small_hall_firmware)
-        board_values, board_source = self.can.read_hall_parameters()
-        if board_source != 1:
-            raise RuntimeError('板端尚未使用 Flash 霍尔参数；请先走完整行程采 ADC，再下发保存到 Flash 并校验')
+        board_check = getattr(job, 'board_check', None)
+        if isinstance(board_check, dict):
+            if 'verified_hall' not in board_check:
+                raise RuntimeError('本轮复测缺少已核对的组 6 参数，请重新复测')
+            board_values = board_check['verified_hall']()
+        else:
+            board_values, board_source = self.can.read_hall_parameters()
+            if board_source != 1:
+                raise RuntimeError('板端尚未使用 Flash 霍尔参数；请先走完整行程采 ADC，再下发保存到 Flash 并校验')
         check_medium_hall_amplitudes(board_values[2:], recipe['profile'])
         profile=profile_with_params(profile,board_values)
         # The production fit consumes raw Sin/Cos.  Do not reject it merely
@@ -979,6 +985,8 @@ class RealMeasurements:
         if job.fixed_hall_speed:
             require_speed(resolve_speed(cfg['speed_mm_s'], asdict(self.bench.mechanics())), maximum)
         if proof is not None and not within_zero_tolerance(proof.get('adc_rebase_at_mm', 0.)):
+            if getattr(job, 'board_check', None):
+                raise ValueError('复测不能重算板端零点，请恢复制表时的基准后再试')
             from prod_hall_setup import align_workpiece_zero_after_adc
             proof = align_workpiece_zero_after_adc(self, job, proof, check)
             info = self.can.position_info()
@@ -1016,6 +1024,8 @@ class RealMeasurements:
         cfg['nominal_trigger_period_s']=.3/actual
         def point(row):
             job.status(f"{'去程' if row['direction']=='outbound' else '回程'}连续采集 · {row['magnetic_relative_mm']:.3f} mm",row['point_index'],cfg['planned_points'])
+            if getattr(job, 'board_check', None):
+                return
             job.emit('point',dict(task=job.task,row=preview_point(row,run.preview_samples,
                 asdict(profile),run.force_rows[-1],current_limit=limit,require_raw_frames=True)))
         run=DynamicCombinedCapture(self.bench.service,mechanics,cfg,job.folder/'原始数据',
@@ -1027,7 +1037,17 @@ class RealMeasurements:
         response['capture_started'] = True
         if (job.folder/'原始数据/config.json').is_file():
             save_json(job.folder/'原始数据/force_response_check.json', response)
-        run.execute();self._complete(job,run)
+        if getattr(job, 'board_check', None) and recipe['profile'] == 'medium':
+            with self.can.position_comparison(job, limit) as (fmt, check_position):
+                run.can_check = check_position
+                run.config['position_feedback_format'] = fmt
+                run.execute()
+        else:
+            run.execute()
+        self._complete(job,run)
+        if getattr(job, 'board_check', None):
+            job.status('复测完成，正在核对板端表并同步磁栅位置…')
+            return {}
         job.status('采集完成，正在计算…')
         return combined_result(job.folder/'原始数据',settings,run.force_rows,cfg['planned_points']//2,cfg['arrival_mm'],
                                fit_hall=getattr(job,'fit_hall',True))
@@ -1169,7 +1189,8 @@ class SimMeasurements:
         from prod_dynamic_route import KEY, start_endpoint, starting_position
         cfg[KEY] = start_endpoint(r['settings'])
         if uses_position_table(job):
-            cfg.update(position_datum=getattr(self, 'position_generation', 0x4C550001), position_zero_rad=0.)
+            cfg.update(position_datum=getattr(self, 'position_generation', 0x4C550001), position_zero_rad=0.,
+                       can_motor_id=r['motor_id'])
         targets=dynamic_targets(cfg)
         cfg['planned_points']=len(targets)
         from bench_stepper import Mechanics

@@ -9,9 +9,9 @@ import hashlib
 import math
 from pathlib import Path
 from statistics import fmean
-import struct
 import time
 
+from prod_fixed_angle import FIXED_K_REFERENCE, PERIOD_MM, fixed_period_k
 from prod_position_protocol import board_b_from_degrees
 from prod_report import save_json
 
@@ -22,7 +22,6 @@ LEGACY_SCHEMA = 'foc_iq_kb_sweep_v1'
 SWEEP_TRIALS_CSV = '扫参明细.csv'
 SWEEP_ANGLE_FIG = '电角度标定_扫参法'
 CHECKPOINT_FILE = 'B扫参断点.json'
-PERIOD_MM = {'large': 13.2, 'medium': 14.0, 'small': 12.4}
 DEFAULT_COARSE_STEP_DEG = 30.0
 DEFAULT_MEDIUM_STEP_DEG = 5.0
 DEFAULT_FINE_STEP_DEG = 1.0
@@ -185,7 +184,7 @@ def kb_sweep_config(recipe, bench_cfg, *, thrust_cfg=None, center_deg=None, half
     if not angles:
         raise ValueError('未生成有效的 B 扫参角度序列')
 
-    period_mm = PERIOD_MM.get(profile, float(recipe.get('nominal_pitch_mm', 12.4)))
+    period_mm = PERIOD_MM[profile]
     mechanics = Mechanics(**bench_cfg['mechanics'])
     a_per_count = float((thrust_cfg or {}).get('a_per_count', recipe.get('a_per_count', 0.001374)))
     cfg = dict(DEFAULTS,
@@ -195,7 +194,7 @@ def kb_sweep_config(recipe, bench_cfg, *, thrust_cfg=None, center_deg=None, half
                planned_points=planned_points,
                center_deg=center, half_span_deg=half_span, step_deg=step,
                angles_deg=angles, speed_mm_s=float(speed_mm_s), iq_A=float(iq_A),
-               force_sign=int(force_sign), period_mm=period_mm,
+               force_sign=int(force_sign), period_mm=period_mm, k_reference=FIXED_K_REFERENCE,
                use_sim_lut=bool(use_sim_lut),
                sim_table_path=str(sim_table_path or '').strip(),
                sim_table_unit=str(sim_table_unit or 'auto'),
@@ -572,45 +571,39 @@ class _KbSweepMotion:
         return result
 
 
-def save_kb_sweep_plot(path, scan_rows, best_row, best_curves, speed, serial, sim_lut_info=None, iq_A=IQ_A):
+def kb_sweep_figure(scan_rows, best_row, speed, serial, sim_lut_info=None, iq_A=IQ_A):
+    """Report the angle sweep only. Position traces remain in the live view and raw data."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from matplotlib.font_manager import FontProperties
 
     font = FontProperties(family=['Microsoft YaHei', 'DejaVu Sans'])
-    fig = Figure(figsize=(10, 7.5), layout='constrained')
+    fig = Figure(figsize=(10, 4.4), layout='constrained')
     FigureCanvasAgg(fig)
-    ax1, ax2 = fig.subplots(2, 1)
+    ax = fig.subplots()
 
     ordered = sorted(scan_rows, key=lambda r: float(r['b_deg']))
     xs = [r['b_deg'] for r in ordered]
-    ax1.plot(xs, [r['forward_mean_N'] for r in ordered], '--o', color='#2768a6', markersize=4, label='去程平均净推力')
-    ax1.plot(xs, [r['reverse_mean_N'] for r in ordered], '--s', color='#16826f', markersize=4, label='回程平均净推力')
-    ax1.plot(xs, [r['net_force_N'] for r in ordered], '-o', color='#ba5835', linewidth=1.8, markersize=5, label='去回程平均净推力')
+    ax.plot(xs, [r['forward_mean_N'] for r in ordered], '--o', color='#2768a6', markersize=4, label='去程平均净推力')
+    ax.plot(xs, [r['reverse_mean_N'] for r in ordered], '--s', color='#16826f', markersize=4, label='回程平均净推力')
+    ax.plot(xs, [r['net_force_N'] for r in ordered], '-o', color='#ba5835', linewidth=1.8, markersize=5, label='去回程平均净推力')
     if best_row:
-        ax1.axvline(best_row['b_deg'], color='#aa2534', linestyle=':', linewidth=1.4,
+        ax.axvline(best_row['b_deg'], color='#aa2534', linestyle=':', linewidth=1.4,
                     label=f"最佳 B = {best_row['b_deg']:g}° ({best_row['net_force_N']:+.3f} N)")
     mode_tag = f"仿真表 ({sim_lut_info['table']['source_file']}) + B 偏置" if sim_lut_info else 'Kx+B'
-    ax1.set_title(f'{mode_tag} 电角度 B 扫参净推力曲线', fontproperties=font)
-    ax1.set_xlabel('B (°)', fontproperties=font)
-    ax1.set_ylabel('中间 80% 平均净推力 (N)', fontproperties=font)
-    ax1.grid(alpha=0.25)
-    ax1.legend(prop=font)
-
-    for leg, label, color in (('forward', '最佳 B 去程净推力', '#2768a6'),
-                              ('reverse', '最佳 B 回程净推力', '#ba5835')):
-        pts = best_curves.get(leg) or []
-        if pts:
-            px, py = zip(*pts)
-            ax2.plot(px, py, label=label, color=color, linewidth=1.5)
-    ax2.set_title(f"最佳 B = {best_row['b_deg']:g}° 去回程净推力—位置曲线" if best_row else '最佳 B 净推力曲线',
-                  fontproperties=font)
-    ax2.set_xlabel('工件相对位置 (mm)', fontproperties=font)
-    ax2.set_ylabel('净推力 (N)', fontproperties=font)
-    ax2.grid(alpha=0.25)
-    ax2.legend(prop=font)
+    ax.set_title(f'{mode_tag} 电角度 B 扫参净推力曲线', fontproperties=font)
+    ax.set_xlabel('B (°)', fontproperties=font)
+    ax.set_ylabel('中间 80% 平均净推力 (N)', fontproperties=font)
+    ax.grid(alpha=0.25)
+    ax.legend(prop=font)
 
     fig.suptitle(f'{serial} · {mode_tag} B 扫参 · Iq = {iq_A:+g} A · {speed:g} mm/s', fontproperties=font)
+    return fig
+
+
+def save_kb_sweep_plot(path, scan_rows, best_row, best_curves, speed, serial, sim_lut_info=None, iq_A=IQ_A):
+    # Preserve the calling convention for existing offline tools.
+    fig = kb_sweep_figure(scan_rows, best_row, speed, serial, sim_lut_info, iq_A)
     if path is None:
         from prod_report_plot_data import figure_model
         return figure_model(fig)
@@ -696,7 +689,7 @@ class LegacyBoardBCheckpoint(ValueError):
 def _sweep_settings(cfg):
     keys = ('speed_mm_s', 'force_sign', 'angles_deg', 'sweep_mode', 'coarse_step_deg', 'medium_step_deg',
             'fine_step_deg', 'center_deg', 'half_span_deg', 'step_deg', 'iq_A', 'start_mm', 'end_mm',
-            'period_mm', 'b_reference', 'use_sim_lut', 'alignment_lut_source')
+            'period_mm', 'k_reference', 'b_reference', 'use_sim_lut', 'alignment_lut_source')
     settings = {key: cfg[key] for key in keys if key in cfg}
     if cfg.get('use_sim_lut'):
         settings.update({key: cfg[key] for key in ('sim_table_path', 'sim_table_unit', 'sim_pos_sign', 'sim_table_sha256')})
@@ -719,7 +712,8 @@ def resume_sweep_options(folder):
     if not path.is_file():
         return {}
     saved = _read_sweep_settings(path)
-    if saved.get('b_reference') != DIRECT_B_REFERENCE or saved.get('speed_mm_s') != SPEED_MM_S:
+    if (saved.get('k_reference') != FIXED_K_REFERENCE or saved.get('b_reference') != DIRECT_B_REFERENCE
+            or saved.get('speed_mm_s') != SPEED_MM_S):
         return {}
     keys = ['iq_A', 'force_sign']
     if saved.get('sweep_mode') == 'window':
@@ -744,6 +738,8 @@ def load_sweep_checkpoint(folder: Path, cfg: dict, *, simulated: bool):
         raise ValueError(f"原断点为 {previous_speed} mm/s，当前为 {cfg['speed_mm_s']:g} mm/s。请用“单独测量”按新速度重新标定。")
     if saved.get('b_reference') != DIRECT_B_REFERENCE:
         raise LegacyBoardBCheckpoint('旧断点的扫参方式或 B 角基准与当前不同，须重新按候选角标定。')
+    if saved.get('k_reference') != FIXED_K_REFERENCE:
+        raise LegacyBoardBCheckpoint('旧断点未采用固定电周期 K = 2π/P，须重新标定。')
     if path.is_file() and (saved.get('schema') != SCHEMA or saved.get('simulated') is not simulated):
         raise ValueError('B 扫参断点的版本或运行模式不同，请选择“单独测量”重新采集。')
     if _sweep_settings(saved) != _sweep_settings(cfg):
@@ -751,7 +747,12 @@ def load_sweep_checkpoint(folder: Path, cfg: dict, *, simulated: bool):
     if not path.is_file():
         return None
     try:
+        if saved['k_board'] != fixed_period_k(cfg['period_mm']):
+            raise ValueError('断点中的 K 与固定电周期不一致，请重新标定。')
+        expected_k = fixed_period_k(cfg['period_mm'], float32=True)
         for row in saved['scan_rows']:
+            if row['k_board_rad_per_mm'] != expected_k:
+                raise ValueError('断点中已测角度的板端 K 与固定电周期不一致，请重新标定。')
             expected = board_b_from_degrees(row['b_deg'])
             if row['b_board_rad'] != expected:
                 raise ValueError('断点中记录的板端 B 与候选角的弧度值不符，请重新标定。')
@@ -764,13 +765,12 @@ def _save_checkpoint(folder: Path, payload: dict):
     save_json(folder / CHECKPOINT_FILE, payload)
 
 
-def _sim_eval_b(recipe, cfg, grid, k_ruler, true_b, b_deg, *, stage='window', trial_order=1):
+def _sim_eval_b(recipe, cfg, grid, k_board, true_b, b_deg, *, stage='window', trial_order=1):
     diff = math.radians(b_deg - true_b)
     base_f = cfg['force_sign'] * 4.85 * cfg['iq_A'] * math.cos(diff)
     fwd = base_f + 0.03
     rev = base_f - 0.03
     mean_f = 0.5 * (fwd + rev)
-    k_board = struct.unpack('<f', struct.pack('<f', k_ruler))[0]
     b_rad = board_b_from_degrees(b_deg)
     row = dict(b_deg=b_deg, stage=stage, trial_order=trial_order,
                forward_mean_N=fwd, reverse_mean_N=rev, net_force_N=mean_f,
@@ -791,7 +791,8 @@ def _simulate_kb_sweep(recipe, cfg, folder, cancel, on_status, on_point, origin,
     zero, sign = origin if origin is not None else (0.0, 1)
     start, end = cfg['start_mm'], cfg['end_mm']
     grid = [start + (end - start) * (0.10 + 0.80 * i / 32) for i in range(33)]
-    k_ruler = math.tau / cfg['period_mm']
+    k_board = fixed_period_k(cfg['period_mm'])
+    k_float32 = fixed_period_k(cfg['period_mm'], float32=True)
     if cfg.get('sim_true_b_deg') is not None:
         true_b = float(cfg['sim_true_b_deg'])
     elif cfg.get('sweep_mode') == 'three_stage_360':
@@ -804,7 +805,7 @@ def _simulate_kb_sweep(recipe, cfg, folder, cancel, on_status, on_point, origin,
     pos_info = dict(preflight.get('position_lut_group10') or {})
     zero_rad = pos_info.setdefault('zero_rad', (preflight.get('zero_unification') or {}).get('zero_rad', 0.0))
     pos_info.setdefault('datum', datum_for_zero(zero_rad))
-    sim_lut_info = _simulation_lut(cfg, k_ruler, pos_info['datum']) if cfg.get('use_sim_lut') else None
+    sim_lut_info = _simulation_lut(cfg, k_board, pos_info['datum']) if cfg.get('use_sim_lut') else None
     cp = load_sweep_checkpoint(folder, cfg, simulated=True) if resume else None
     if cp and (cp['position_datum'] != pos_info['datum'] or cp['scale_reference_mm'] != zero
                or cp['scale_coordinate_sign'] != sign):
@@ -839,7 +840,7 @@ def _simulate_kb_sweep(recipe, cfg, folder, cancel, on_status, on_point, origin,
                 raise InterruptedError('操作者停止')
             trial_no = len(scan_rows) + 1
             on_status(f'模拟{stage_label} · {trial_no}/{total} · B = {b_deg:g}°')
-            row, pts = _sim_eval_b(recipe, cfg, grid, k_ruler, true_b, b_deg,
+            row, pts = _sim_eval_b(recipe, cfg, grid, k_float32, true_b, b_deg,
                                    stage=stage_key, trial_order=trial_no)
             if on_curve is not None:
                 stream_curves(b_deg, pts)
@@ -850,7 +851,7 @@ def _simulate_kb_sweep(recipe, cfg, folder, cancel, on_status, on_point, origin,
                     force_preview.append(dict(b_deg=b_deg, leg=leg, position_mm=x, net_force_N=y))
             _save_checkpoint(folder, dict(
                 **_sweep_settings(cfg), schema=SCHEMA, simulated=True,
-                k_board=k_ruler, board_zero=0.0, position_datum=pos_info['datum'],
+                k_board=k_board, board_zero=0.0, position_datum=pos_info['datum'],
                 scale_reference_mm=zero, scale_coordinate_sign=sign,
                 scan_rows=scan_rows, force_preview=force_preview,
                 best_curves_by_b={str(k): v for k, v in best_curves_by_b.items()},
@@ -886,7 +887,7 @@ def _simulate_kb_sweep(recipe, cfg, folder, cancel, on_status, on_point, origin,
     save_json(folder / '电角度KB写板回读.json', kb_flash)
     return _finalize_result(recipe, cfg, folder, scan_rows, best, best_curves, force_preview,
                             pos_info=pos_info,
-                            k_board=k_ruler, slope=1.0, board_zero=0.0,
+                            k_board=k_board, slope=1.0, board_zero=0.0,
                             thermal_pauses=[], actual_speed=cfg['speed_mm_s'],
                             scale_ref=zero, axis_sign=sign, simulated=True,
                             sim_lut_info=sim_lut_info, kb_flash_receipt=kb_flash, stage_meta=stage_meta)
@@ -992,7 +993,7 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
     folder.mkdir(parents=True, exist_ok=True)
     if cfg.get('speed_mm_s') != SPEED_MM_S:
         raise ValueError(f'电角度标定速度须为 {SPEED_MM_S:g} mm/s')
-    cfg = dict(cfg, b_reference=DIRECT_B_REFERENCE, arrival_mm=SWEEP_ARRIVAL_MM)
+    cfg = dict(cfg, k_reference=FIXED_K_REFERENCE, b_reference=DIRECT_B_REFERENCE, arrival_mm=SWEEP_ARRIVAL_MM)
     if (cfg.get('preflight_flash') or {}).get('alignment_range'):
         from prod_position_lut import alignment_stroke
         if [cfg['start_mm'], cfg['end_mm']] != alignment_stroke(recipe, cfg['preflight_flash']):
@@ -1012,7 +1013,7 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
              scale_reference_mm=bench.reference_mm, scale_coordinate_sign=bench.axis_sign)
     start, end = c['start_mm'], c['end_mm']
     grid = [start + (end - start) * (0.10 + 0.80 * i / 32) for i in range(33)]
-    k_ruler = math.tau / c['period_mm']
+    k_board = fixed_period_k(c['period_mm'])
 
     can.disable_and_verify()
     control = can.read_control_parameters(cancel=cancel)
@@ -1037,6 +1038,8 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
         saved_lut = can.read_elec_lut()
     except Exception:
         saved_lut = None
+    if c.get('use_sim_lut') and (saved_lut or {}).get('kind') == 'position_offset':
+        raise ValueError('当前组 11 为零点偏置，不支持旧版电角度残差表扫参')
     motion = _KbSweepMotion(bench, can, mechanics, c, folder, cancel)
     motion.on_curve = on_curve
     motion.runner.counts = iq_counts(c['iq_A'], c['a_per_count'])
@@ -1054,7 +1057,6 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
             baseline = {leg: [(float(x), float(y)) for x, y in pts] for leg, pts in cp['baseline'].items()}
             slope = float(cp['slope'])
             board_at_ruler_zero = float(cp['board_zero'])
-            k_board = float(cp['k_board'])
             scan_rows = list(cp.get('scan_rows', []))
             force_preview = list(cp.get('force_preview', []))
             thermal_pauses = list(cp.get('thermal_pauses', []))
@@ -1063,9 +1065,9 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
                     leg: [(float(x), float(y)) for x, y in pts] for leg, pts in curves.items()
                 }
         else:
-            # 1) Measure 0 A baseline and exact live board-position vs ruler slope.
+            # 1) Measure the 0 A force baseline. The position fit is diagnostic only.
             can.apply_elec_kb_ram(0.0, 0.0)
-            on_status('采集 0 A 去回程基线并标定板端位置比例…')
+            on_status(f"采集 0 A 去回程基线，固定电周期 P = {c['period_mm']:g} mm，K = 2π/P…")
             base_segs = motion.run_round_trip(0, '0 A 基线', None, powered=False, on_status=on_status)
             base_rows = motion.read_segments(base_segs, None, None, expected_iq=0.0)
             baseline = {leg: _force_curve(base_rows[leg], 'force_N') for leg in LEGS}
@@ -1077,17 +1079,16 @@ def run_kb_b_sweep(bench, can, recipe, cfg, folder, cancel, *,
                 if bf is not None and br is not None:
                     pairs.append((x, 0.5 * (bf + br)))
             if len(pairs) < 8:
-                raise RuntimeError('0 A 去回程有效板端位置采样点不足，无法换算板端斜率 K')
+                raise RuntimeError('0 A 去回程有效板端位置采样点不足，无法核对位置反馈')
             cx = fmean(p[0] for p in pairs)
             cy = fmean(p[1] for p in pairs)
             denom = sum((p[0] - cx) ** 2 for p in pairs)
             if denom < 0.25:
-                raise RuntimeError('0 A 行程跨度不足，无法换算板端斜率 K')
+                raise RuntimeError('0 A 行程跨度不足，无法核对位置反馈')
             slope = sum((p[0] - cx) * (p[1] - cy) for p in pairs) / denom
             if abs(slope) < 0.2:
                 raise RuntimeError(f'板端霍尔位置相对磁栅斜率异常（{slope:.4f}）')
             board_at_ruler_zero = cy - slope * cx
-            k_board = k_ruler / slope
 
         motion.baseline = baseline
         sim_lut_info = None

@@ -7,8 +7,10 @@ import struct
 
 from prod_continue import _core
 from prod_calibration import hall_result_profile, hall_return_limits
-from prod_hall_adc_path import verified_result
-from prod_position_lut import alignment_prefix_table, alignment_stroke, ensure_lut_table, recorded_lut_point_limit
+from prod_fixed_angle import require_fixed_period_k
+import prod_cos_lut as cos
+from prod_position_lut import (alignment_stroke, ensure_lut_table, recorded_lut_point_limit,
+                               recorded_review_options)
 from prod_position_protocol import extract_current_comp_groups, valid_elec_lut
 
 STAGE_SOURCES = {'phase_hall': ('hall',), 'elec_alignment': ('hall', 'phase_hall'),
@@ -17,13 +19,8 @@ GROUP_KEYS = {'hall': 'position_lut_group10', 'phase_hall': 'current_comp_groups
               'elec_alignment': 'elec_kb_group9'}
 
 
-def phase_uses_scale(result, recipe):
-    """Phase-current scans position the stepper by the bench scale and sample raw Hall ADC."""
-    return bool(result.get('host_adc_path') and hall_result_profile(result, recipe))
-
-
 def has_limited_hall(result, recipe):
-    scoped = result.get('host_adc_path') or (result.get('position_lut') or {}).get('alignment_range')
+    scoped = (result.get('position_lut') or {}).get('alignment_range')
     return bool(scoped and hall_result_profile(result, recipe))
 
 
@@ -40,25 +37,7 @@ def uses_scoped_alignment(task, session):
     return bool((angle.get('preflight_flash') or {}).get('alignment_range'))
 
 
-def _phase_scale_reference(result, recipe, simulated, zero):
-    table = result['host_adc_path']
-    stroke = [recipe['start_mm'], recipe['end_mm']]
-    if (result.get('hall_fitted') is not True or not verified_result(result)
-            or table['node'] != recipe['motor_id'] or result['validation_stroke_mm'] != stroke
-            or (result.get('recipe') and _core(result['recipe']) != _core(recipe))
-            or result.get('simulated', simulated) is not simulated):
-        raise ValueError('本工件的双通道霍尔位置表、行程或实测回程记录不匹配')
-    if (not zero or zero.get('from_flash') != 1 or zero.get('datum') != table['datum']
-            or not isinstance(zero.get('zero_rad'), (float, int))
-            or not math.isclose(zero['zero_rad'], table['zero_rad'], rel_tol=0., abs_tol=1e-5)):
-        raise ValueError('板端组 7 零点与本工件双通道霍尔位置表不一致，请恢复匹配的工件零点')
-    return dict(position_source='magnetic_scale', datum=table['datum'], zero_rad=zero['zero_rad'],
-                host_table_points=len(table['position_mm']), stroke_mm=stroke)
-
-
 def board_hall_table(result):
-    if result.get('host_adc_path'):
-        raise ValueError('本工件行程末端回折，Sin/Cos 双通道表已在上位机校正位置。板端组 0x0A 只接受一维位置表，无法写入此表或用于整段 Kx+B 电角度标定。')
     if (result.get('rail_end_truncation') or {}).get('applied'):
         raise ValueError('当前历史板表只验证了回折前的区间。请重新计算或采集本工件霍尔位置，确认整段行程的标定结果。')
     if not result.get('position_lut'):
@@ -75,51 +54,37 @@ def alignment_hall_table(result, recipe, folder=None, *, simulated=None):
         raise ValueError('霍尔实测数据与本工件规格、节点或行程不匹配')
     point_limit = recorded_lut_point_limit(result)
     size_by_stroke = 'lut_requested_points' in result
-    host = result.get('host_adc_path')
-    if host:
-        if (not verified_result(result) or host['node'] != recipe['motor_id']
-                or result['validation_stroke_mm'] != [recipe['start_mm'], recipe['end_mm']]):
-            raise ValueError('双通道霍尔表与本工件节点、行程或回程验证不匹配')
-        from prod_kb_sweep import SWEEP_ARRIVAL_MM
-        series = result['series']
-        pairs = list(zip(*(series[k] for k in ('direction', 'raw_mm', 'position_mm', 'hall_mono_s', 'hall_seq')), strict=True))
-        table = alignment_prefix_table(pairs, dict(start_mm=recipe['start_mm'], end_mm=recipe['end_mm'],
-                                      position_zero_rad=host['zero_rad'], position_datum=host['datum']), SWEEP_ARRIVAL_MM,
-                                      return_limits=hall_return_limits(recipe['settings'], recipe['profile']),
-                                      segment_starts=series.get('hall_segment_starts', ()), point_limit=point_limit,
-                                      size_by_stroke=size_by_stroke)
-        if result.get('alignment_position_lut') is not None and result['alignment_position_lut'] != table:
-            raise ValueError('保存的局部板表与本工件实测位置不一致')
-    else:
-        table = ensure_lut_table(result['position_lut'])
-        if table['alignment_range']['requested_stroke_mm'] != [recipe['start_mm'], recipe['end_mm']]:
-            raise ValueError('保存的局部板表来自不同行程')
+    table = ensure_lut_table(result['position_lut'])
+    if table['alignment_range']['requested_stroke_mm'] != [recipe['start_mm'], recipe['end_mm']]:
+        raise ValueError('保存的局部板表来自不同行程')
     if folder is not None:
         from prod_calibration import analyze_capture
         raw = Path(folder)/'原始数据'
         capture = json.loads((raw/'config.json').read_text('utf-8-sig'))
         if simulated is not None and capture.get('simulated') is not simulated:
             raise ValueError('用于局部板表的原始采集与本工件运行模式不一致')
-        fresh = analyze_capture(raw, 'hall', recipe['settings'], lut_point_limit=point_limit, size_by_stroke=size_by_stroke)
+        fresh = analyze_capture(raw, 'hall', recipe['settings'], lut_point_limit=point_limit,
+                                size_by_stroke=size_by_stroke, **recorded_review_options(result))
         replay_table = fresh.get('alignment_position_lut') or fresh.get('position_lut')
         if 'hall_segment_starts' not in result.get('series', {}):
             # Older saved series have no segment boundaries; the raw replay still checks the entire table.
             fresh.get('series', {}).pop('hall_segment_starts', None)
         if (table != replay_table or capture['config']['can_motor_id'] != recipe['motor_id']
                 or hall_result_profile(fresh, recipe) != recipe['profile']
-                or any(fresh.get(key) != result.get(key) for key in ('host_adc_path', 'series', 'comparison_frame'))):
+                or any(fresh.get(key) != result.get(key) for key in ('series', 'comparison_frame'))):
             raise ValueError('保存的霍尔位置与原始磁栅、板端遥测重放不一致')
     return table
 
 
-def check_hall_normalization(can, result):
-    actual, from_flash = can.read_hall_parameters()
+def check_hall_normalization(can, result, **read_options):
+    actual, from_flash = can.read_hall_parameters(**read_options)
     expected = [result['profile'][k] for k in ('sin_offset', 'cos_offset', 'sin_amplitude', 'cos_amplitude')]
     if from_flash != 1 or list(actual) != expected:
-        raise ValueError('板端组 6 霍尔参数与建立局部位置表时的实测参数不一致')
+        raise ValueError('板端组 6 霍尔参数与本轮制表时的实测参数不一致')
+    return tuple(actual)
 
 
-def _verify_lut(can, table, zero, flash, node):
+def _verify_lut(can, table, zero, flash, node, *, read_only=False):
     keys = ('schema', 'enable', 'count', 'crc32', 'datum', 'zero_rad')
     info = can.position_info() if flash is None else (zero or dict(
         datum=table['datum'], zero_rad=table['zero_rad'], from_flash=1))
@@ -128,6 +93,10 @@ def _verify_lut(can, table, zero, flash, node):
         raise ValueError('板端组 7 霍尔零点与本工件位置查表的零点不一致，请恢复匹配的零点或重新标定。')
     current = can.read_position_table() if flash is None else flash.get(('group10_lut', node), {})
     reused = all(current.get(key) == table[key] for key in ('enable', 'count', 'crc32', 'datum', 'codes'))
+    if read_only and (not reused or info.get('zero_rad') != table['zero_rad']
+                      or current.get('from_flash') != 1
+                      or current.get('zero_rad') != table['zero_rad']):
+        raise ValueError('实验 2 续测时组 7 零点或组 10 位置表与原记录不符，已暂停，未改写板端')
     if not reused:
         if flash is None:
             written = can.save_position_table(table, verify_zero=True)
@@ -186,6 +155,7 @@ def _verify_kb(can, result, flash, recipe, limit):
     if (result.get('calibration_schema') != 'kb_b_sweep_v1' or not result.get('measurement_complete')
             or _core(result.get('recipe') or {}) != _core(recipe)):
         raise ValueError('本工件缺少已完成的 Kx+B 电角度标定，请先完成第 3 项。')
+    require_fixed_period_k(result)
     expected = _group9_target(result)
     node = recipe['motor_id']
     table = result.get('elec_angle_lut')
@@ -229,6 +199,10 @@ def _verify_kb(can, result, flash, recipe, limit):
 
 def _verify_angle_lut(can, table, flash, node, limit):
     current = can.read_elec_lut() if flash is None else flash.get(('group11_lut', node), {'enabled': False})
+    if current.get('kind') == 'position_offset':
+        if table is not None:
+            raise ValueError('当前组 11 为零点偏置，无法沿用旧版电角度残差表')
+        return dict(current, supported=False)
     if table is None:
         if current['enabled']:
             if flash is None:
@@ -257,10 +231,13 @@ def _verify_angle_lut(can, table, flash, node, limit):
     return dict(expected, reused=reused)
 
 
-def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=None, progress=None):
+def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=None, progress=None,
+                 read_only_position=False):
     """A successful receipt is bound to the current workpiece, board and source run."""
     progress = {} if progress is None else progress
     simulated = simulated_flash is not None
+    if read_only_position and (task != 'phase_hall' or simulated):
+        raise ValueError('只读位置核对仅适用于实机实验 2 续测')
     node = recipe['motor_id']
     if (session is None or session.simulate != simulated or session.data.get('serial') != recipe['serial']
             or (not simulated and can.motor_id != node)):
@@ -279,28 +256,50 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
     if task in ('phase_hall', 'elec_alignment'):
         progress['hall'] = None
         hall = records['hall']['result']
-        if task == 'phase_hall' and phase_uses_scale(hall, recipe):
-            zero = zero_receipt if simulated else can.position_info()
-            ref = _phase_scale_reference(hall, recipe, simulated, zero)
-            receipt['phase_hall_scale_reference'] = ref
-            receipt['zero_unification'] = dict(datum=ref['datum'], zero_rad=ref['zero_rad'], from_flash=1, verified=True)
-            progress['hall'] = ('○ 实验 2 按磁栅定位', '本工件双通道霍尔位置表与板端组 7 零点已核对')
+        folder = session.folder / records['hall']['folder'] if records['hall'].get('folder') else None
+        medium = recipe['profile'] == 'medium'
+        if has_limited_hall(hall, recipe):
+            if folder is None:
+                raise ValueError('局部组 10 表缺少本工件的原始数据目录')
+            table = alignment_hall_table(hall, recipe, folder, simulated=simulated)
+            if task == 'elec_alignment':
+                receipt.update(alignment_range=table['alignment_range'], profile=recipe['profile'])
         else:
-            if has_limited_hall(hall, recipe):
-                if not records['hall'].get('folder'):
-                    raise ValueError('局部一维位置表缺少本工件的原始数据目录')
-                table = alignment_hall_table(hall, recipe, session.folder/records['hall']['folder'], simulated=simulated)
-                if not simulated:
-                    check_hall_normalization(can, hall)
-                if task == 'elec_alignment':
-                    receipt.update(alignment_range=table['alignment_range'], profile=recipe['profile'])
-            else:
-                table = board_hall_table(hall)
-            group10, zero = _verify_lut(can, table, zero_receipt, simulated_flash, node)
-            if table.get('alignment_range'):
-                group10['alignment_range'] = table['alignment_range']
-            receipt.update(position_lut_group10=group10, zero_unification=zero)
-            progress['hall'] = ('✓ Flash 分段回读一致', f"本工件位置表 {group10['count']} 点，CRC32=0x{group10['crc32']:08X}")
+            table = board_hall_table(hall)
+        if read_only_position:
+            from prod_board_position import HALL_READ_RETRIES
+            try:
+                check_hall_normalization(can, hall, retries=HALL_READ_RETRIES)
+            except TimeoutError as exc:
+                raise TimeoutError('实验 2 续测前组 6 回读超时，请核对 CAN 通信后点击实验 2 的“继续”') from exc
+        elif not simulated and (medium or table.get('alignment_range')):
+            check_hall_normalization(can, hall)
+        if medium:
+            # Reject unsupported boards before modifying either position table.
+            progress['hall'] = ('○ 未下发', '等待组 13 预检查')
+            progress['cos'] = None
+            target = cos.expected(hall, recipe, simulated, folder)
+            if not simulated:
+                can.check_cos_support()
+            progress['hall'] = None
+            progress['cos'] = ('○ 未下发', '等待组 10 核对')
+        group10, zero = _verify_lut(can, table, zero_receipt, simulated_flash, node,
+                                    read_only=read_only_position)
+        if table.get('alignment_range'):
+            group10['alignment_range'] = table['alignment_range']
+        receipt.update(position_lut_group10=group10, zero_unification=zero)
+        progress['hall'] = ('✓ Flash 分段回读一致', f"本工件位置表 {group10['count']} 点，CRC32=0x{group10['crc32']:08X}")
+        if medium:
+            progress['cos'] = None
+            actual = cos.verify_cos(can, target, simulated_flash, node, read_only=read_only_position)
+            if read_only_position and (not actual.get('verified') or not actual.get('reused')
+                                       or not cos.matches(target, actual)):
+                raise ValueError('实验 2 续测时组 13 与原记录不符，已暂停')
+            receipt[cos.KEY] = dict(actual, **common, source_started=records['hall']['started'],
+                                    datum=table['datum'], group10_crc32=table['crc32'])
+            progress['cos'] = ('✓ COS 整表回读一致', f"31 点，CRC32=0x{actual['crc32']:08X}")
+        if read_only_position:
+            receipt['position_read_only'] = True
     if task == 'elec_alignment':
         progress['phase_hall'] = None
         phase = records['phase_hall']['result']
@@ -331,11 +330,11 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
     now = datetime.now().isoformat(sep=' ', timespec='microseconds')
     for source in STAGE_SOURCES[task]:
         key = GROUP_KEYS[source]
-        if source == 'hall' and 'phase_hall_scale_reference' in receipt:
-            key = 'phase_hall_scale_reference'
         receipt[key] = dict(receipt[key], **common, verified=True, timestamp=now, source_started=records[source]['started'])
     if task == 'phase_hall' and 'position_lut_group10' in receipt:
         receipt['position_lut_group10']['before_stage2_at'] = now
+    if cos.KEY in receipt:
+        receipt[cos.KEY]['timestamp'] = now
     return dict(receipt, timestamp=now)
 
 
@@ -357,10 +356,6 @@ def save_stage_receipt(session, receipt):
         if (old.get('verified') is True and old.get('before_stage2_at')
                 and all(old.get(key) == current[key] for key in keys)):
             current['before_stage2_at'] = old['before_stage2_at']
-        reference = previous.get('phase_hall_scale_reference') or {}
-        if (current.get('alignment_range') and reference.get('verified') is True
-                and all(reference.get(k) == current[k] for k in ('serial', 'node', 'simulated', 'source_started', 'datum'))):
-            receipt['phase_hall_scale_reference'] = reference
     if receipt['stage'] == 'thrust_scan':
         for source in ('hall', 'phase_hall'):
             key = GROUP_KEYS[source]
@@ -372,6 +367,17 @@ def save_stage_receipt(session, receipt):
                 receipt[key] = item
                 if source == 'hall' and 'zero_unification' in previous:
                     receipt['zero_unification'] = previous['zero_unification']
+        previous_cos = previous.get(cos.KEY) or {}
+        if ((session.data.get('recipe') or {}).get('profile') == 'medium'
+                and previous_cos.get('verified') and receipt.get('position_lut_group10')
+                and all(previous_cos.get(k) == receipt['position_lut_group10'].get(k)
+                        for k in ('serial','node','simulated','source_started','datum'))
+                and previous_cos.get('group10_crc32') == receipt['position_lut_group10']['crc32']):
+            receipt[cos.KEY] = previous_cos
+    if cos.KEY in receipt:
+        rec = session.data['measurements']['hall']
+        if rec.get('folder'):
+            save_json(session.folder/rec['folder']/cos.PROOF, receipt[cos.KEY])
     save_json(path, receipt)
 
 # Observations are independent of the stage gate. A manual read never authorizes motion.
@@ -406,9 +412,9 @@ def save_observations(session, values):
     saved = load_flash_observations(session.folder)
     when = datetime.now().isoformat(sep=' ', timespec='microseconds')
     for task, (status, detail) in values.items():
-        record = info['measurements'].get(task) or {}
+        record = info['measurements'].get('hall' if task == 'cos' else task) or {}
         if record.get('state') == 'completed' and record.get('started'):
-            saved[DISPLAY_GROUP[task]] = dict(serial=info['serial'], node=info['recipe']['motor_id'],
+            saved[DISPLAY_GROUP.get(task, task)] = dict(serial=info['serial'], node=info['recipe']['motor_id'],
                 simulated=session.simulate, source_started=record['started'], timestamp=when, status=status, detail=detail)
     save_json(session.folder/SUMMARY_DIR/OBSERVATIONS, saved)
 
@@ -418,6 +424,23 @@ def save_manual_readback(session, snap):
     if snap.get('node') != recipe['motor_id'] or bool(snap.get('simulated')) != session.simulate:
         raise ValueError('回读节点或模式与当前工件不一致')
     values = {}
+    if recipe.get('profile') == 'medium':
+        try:
+            target = cos.expected(session.data['measurements']['hall']['result'], recipe, session.simulate)
+            actual = snap.get('cos_group13') or {}
+            ok = cos.matches(target, actual)
+            rec = session.data['measurements']['hall']
+            if rec.get('folder') and rec.get('started'):
+                from prod_report import save_json
+                proof = dict(actual, node=recipe['motor_id'], serial=recipe['serial'], simulated=session.simulate,
+                             verified=ok, source_started=rec['started'], timestamp=snap.get('timestamp'),
+                             datum=target['datum'], group10_crc32=target['group10_crc32'])
+                save_json(session.folder/rec['folder']/cos.PROOF, proof)
+                rec['result']['cos_readback'] = proof
+            detail = f"31 点，CRC32=0x{target['crc32']:08X}" if ok else '组 13 与本工件不符或板端无有效表'
+            values['cos'] = ('✓ 手动回读与本工件一致' if ok else '✗ COS 回读不符', detail)
+        except (KeyError, ValueError, TypeError) as exc:
+            values['cos'] = ('○ 无可核对的 COS 表', str(exc))
     for task in DISPLAY_GROUP:
         record = session.data['measurements'].get(task) or {}
         if (record.get('state') != 'completed' or not record.get('started') or not record.get('result')
@@ -425,20 +448,6 @@ def save_manual_readback(session, snap):
             continue
         result = record['result']
         try:
-            if task == 'hall' and phase_uses_scale(result, recipe):
-                _phase_scale_reference(result, recipe, session.simulate, snap['zero_group7'])
-                from prod_report import SUMMARY_DIR
-                saved_path = session.folder/SUMMARY_DIR/'参数下发Flash校验.json'
-                proof = json.loads(saved_path.read_text('utf-8-sig')) if saved_path.is_file() else {}
-                group = proof.get('position_lut_group10') or {}
-                manual = session.folder/record.get('folder', '')/'位置补偿表写板回读.json'
-                if not group.get('alignment_range') and manual.is_file() and not session.simulate:
-                    group = json.loads(manual.read_text('utf-8-sig'))
-                if not (group.get('alignment_range') and group.get('source_started') == record['started']
-                        and group.get('serial') == recipe['serial'] and group.get('node') == recipe['motor_id']
-                        and group.get('simulated', False) is session.simulate):
-                    values[task] = ('○ 实验 2 按磁栅定位', '板端组 7 零点与本工件一致，双通道位置表在上位机使用')
-                    continue
             if task == 'hall':
                 table = alignment_hall_table(result, recipe)
                 lut, zero = snap['lut_group10'], snap['zero_group7']

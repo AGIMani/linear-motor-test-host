@@ -10,7 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
-from prod_force_acceptance import REPORT_ANCHOR, force_acceptance_html, saved_force_assessment
+from prod_force_acceptance import (REPORT_ANCHOR, VERDICT_STYLE, force_acceptance_html,
+                                   format_newtons, saved_force_assessment, verdict_badge)
 from prod_recipes import safe_name
 from prod_report import CURVE_VIEWER_META, FORCE_REPORT_META, REPORT_LAYOUT_META, SUMMARY_DIR, Workpiece
 
@@ -22,8 +23,7 @@ _PAGE = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
          'h1{{margin:0 0 8px;font-size:25px}}.scroll{{overflow-x:auto}}table{{border-collapse:collapse;'
          'width:100%;font-variant-numeric:tabular-nums}}td,th{{text-align:left;border-bottom:1px solid #dae1e6;'
          'padding:8px}}thead{{background:#f1f5f7}}a{{color:#126bb0}}.muted{{color:#54687b}}'
-         '.pass{{color:#176044}}.fail{{color:#a0262c}}</style><main><h1>{title}</h1>')
-_LABELS = {True: '合格', False: '不合格', None: '未判定'}
+         '{verdict_style}</style><main><h1>{title}</h1>')
 
 
 def current_report(path, record_file):
@@ -47,7 +47,7 @@ def write_archived_force_report(root, entry, simulated):
     check = saved_force_assessment(folder, recipe, entry['result'])
     name = str(recipe['serial'])
     title = ('【模拟数据】' if simulated else '') + name + ' · 实验 1 归档报告'
-    document = (_PAGE.format(title=escape(title)) + '<p>' + escape(str(recipe['motor_size']))
+    document = (_PAGE.format(title=escape(title), verdict_style='') + '<p>' + escape(str(recipe['motor_size']))
                 + ' · Motor ' + escape(str(recipe['motor_id'])) + ' · ' + escape(folder.name) + '</p>'
                 + force_acceptance_html(check) + '</main></html>')
     output = Path(root)/SUMMARY_DIR/'历史判定报告'/(folder.name+'.html')
@@ -92,11 +92,6 @@ def export_one(source, output):
     return output
 
 
-def _grade(value):
-    css = 'pass' if value is True else 'fail' if value is False else 'muted'
-    return f'<strong class="{css}">{_LABELS[value]}</strong>'
-
-
 def _index_row(name, motor_id, path, check):
     link = quote(path.name)
     if check:
@@ -108,13 +103,14 @@ def _index_row(name, motor_id, path, check):
     for run in (check or {}).get('runs', []):
         friction, cogging = run['friction'], run['cogging']
         speed = run['requested_mm_s']
-        count = f"{friction['exceed_count']}/{friction['valid_points']}" if friction['valid_points'] else '—'
-        rows.append(f'<tr>{common}<td>{speed if speed is not None else "—"}</td><td>{count}</td>'
-                    f'<td>{_grade(friction["passed"])}</td><td>{_grade(cogging["passed"])}</td>'
-                    f'<td>{_grade(check["passed"])}</td></tr>')
+        rows.append(f'<tr>{common}<td>{speed if speed is not None else "—"}</td>'
+                    f'<td>{format_newtons(friction["peak_abs_N"])}</td>'
+                    f'<td>{format_newtons(friction["mean_abs_N"])}</td>'
+                    f'<td>{verdict_badge(friction["grade"])}</td><td>{verdict_badge(cogging["passed"])}</td>'
+                    f'<td>{verdict_badge(check["grade"])}</td></tr>')
     if not rows:
         reason = (check or {}).get('reason') or '缺少已完成的实验 1 测量'
-        rows.append(f'<tr>{common}<td colspan="4">{escape(reason)}</td><td>未判定</td></tr>')
+        rows.append(f'<tr>{common}<td colspan="5">{escape(reason)}</td><td>未判定</td></tr>')
     return ''.join(rows)
 
 
@@ -125,7 +121,7 @@ def export_batch(source, output_root, simulated, *, records=None):
     destination = output_root / datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     destination.mkdir(parents=True)
     rows, errors = [], []
-    counts = {True: 0, False: 0, None: 0}
+    counts = {'A': 0, 'B': 0, '不合格': 0, None: 0}
     for folder in folders:
         try:
             revision = _revision(folder/'工件记录.json')
@@ -143,15 +139,16 @@ def export_batch(source, output_root, simulated, *, records=None):
             task = 'force' if session.layout == 1 and not (
                 session.data['measurements'].get('hall', {}).get('result') or {}).get('force') else 'hall'
             rows.append(_index_row(name, session.recipe_for(task).get('motor_id', '—'), file, check))
-            counts[(check or {}).get('passed')] += 1
+            counts[(check or {}).get('grade')] += 1
         except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
             errors.append(f'<li>{escape(str(folder.relative_to(source)))}　{escape(str(exc))}</li>')
     title = ('模拟记录' if simulated else '实测记录') + ' · 实验 1 力学判定汇总'
-    parts = [_PAGE.format(title=title), f'<p>已导出 {len(rows)} 份。合格 {counts[True]} 份，'
-             f'不合格 {counts[False]} 份，未判定 {counts[None]} 份。</p>']
+    parts = [_PAGE.format(title=title, verdict_style=VERDICT_STYLE),
+             f'<p>已导出 {len(rows)} 份。A类（正常品）{counts["A"]} 份，B类（缺陷品）{counts["B"]} 份，'
+             f'不合格 {counts["不合格"]} 份，未判定 {counts[None]} 份。</p>']
     if rows:
         parts.extend(['<div class="scroll"><table><thead><tr><th>电机报告</th><th>型号 / ID</th>'
-                      '<th>设定速度（mm/s）</th><th>摩擦力超限点 / 有效点</th><th>摩擦力</th>'
+                      '<th>设定速度（mm/s）</th><th>摩擦力峰值</th><th>摩擦力平均值</th><th>摩擦力分级</th>'
                       '<th>齿槽力</th><th>实验 1 力学判定</th></tr></thead><tbody>', *rows, '</tbody></table></div>'])
     elif not errors:
         parts.append('<p>该目录中没有与当前实测或模拟模式匹配的工件。</p>')

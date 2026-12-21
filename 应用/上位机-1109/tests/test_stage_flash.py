@@ -33,7 +33,8 @@ class StageFlashTests(unittest.TestCase):
                 k_counts_per_A=-40., current_min_A=-3., current_max_A=3., target_position_mm=-9.)
                 for phase, channel in [('A', 'hall_sin'), ('B', 'hall_cos')]]),
             'elec_alignment': dict(calibration_schema='kb_b_sweep_v1', measurement_complete=True, recipe=self.recipe,
-                best_b_deg=155., best_k_board=0.475844531, best_b_board=2.6814382076263428,
+                best_b_deg=155., best_k_board=struct.unpack('<f', struct.pack('<f', math.tau/13.2))[0],
+                best_b_board=2.6814382076263428,
                 position_datum=self.table['datum'],
                 position_lut_count=self.table['count'], position_lut_crc=self.table['crc32'])}
         self.records = {k: dict(state='completed', started='test-'+k, result=v) for k,v in self.results.items()}
@@ -43,53 +44,12 @@ class StageFlashTests(unittest.TestCase):
     def run_gate(self, task):
         return verify_stage(task, self.session, self.recipe, can=self.can, simulated_flash=None)
 
-    def test_medium_phase_scan_verifies_scale_reference_without_writing_group10(self):
-        from prod_report import workpiece_flash_rows
-        from prod_stage_flash import save_manual_readback
-
-        self.recipe.update(serial='中1', profile='medium', motor_size='中电机', motor_id=2, end_mm=.2)
-        self.can.motor_id = 2
-        self.session.data.update(serial='中1', recipe=self.recipe, simulated=False)
-        points = [0., .1, .2]
-        adc = [[1600, 2100], [1610, 2103], [1620, 2104]]
-        datum = self.table['datum']
-        hall = dict(hall_fitted=True, simulated=False, recipe=dict(self.recipe), profile={'motor_size': '中电机'},
-                    host_adc_path=dict(version=1, step_mm=.1, datum=datum, zero_rad=0., node=2,
-                                       position_mm=points, adc=adc, outbound_counts=[1]*3),
-                    comparison_frame={'datum': datum}, validation_stroke_mm=[0., .2],
-                    series=dict(position_mm=points+points[::-1], corrected_mm=points+points[::-1],
-                                direction=['outbound']*3+['return']*3, adc=adc+adc[::-1]),
-                    metrics={'return_validation': {'after': {'rmse_mm': 0., 'max_abs_mm': 0.}}})
-        self.records['hall'].update(result=hall, started='2026-12-04T12:00:00')
-        with patch.object(self.can, 'save_position_table') as write, patch.object(self.can, 'read_position_table') as read:
-            receipt = self.run_gate('phase_hall')
-            self.assertEqual(receipt['phase_hall_scale_reference']['source_started'], self.records['hall']['started'])
-            self.assertEqual(receipt['phase_hall_scale_reference']['position_source'], 'magnetic_scale')
-            self.assertEqual(receipt['zero_unification']['datum'], datum)
-            self.assertNotIn('position_lut_group10', receipt)
-            with tempfile.TemporaryDirectory() as folder:
-                self.session.folder = Path(folder)
-                save_stage_receipt(self.session, receipt)
-                row = workpiece_flash_rows(folder, self.session.data)['lut']
-                self.assertIn('磁栅定位', row[1])
-                self.assertIn('零点已核对', row[2])
-                save_manual_readback(self.session, dict(node=2, simulated=False, zero_group7=receipt['zero_unification']))
-                self.assertIn('磁栅定位', workpiece_flash_rows(folder, self.session.data)['lut'][1])
-            with self.assertRaisesRegex(ValueError, '一维位置表'):
-                self.run_gate('elec_alignment')
-            self.can.zero_rad = .3
-            with self.assertRaisesRegex(ValueError, '零点'):
-                self.run_gate('phase_hall')
-            self.can.zero_rad = 0.
-            hall['series']['corrected_mm'][-1] += .1
-            with self.assertRaisesRegex(ValueError, '实测回程'):
-                self.run_gate('phase_hall')
-            hall['series']['corrected_mm'][-1] -= .1
-            self.recipe.update(profile='small', motor_size='小电机')
-            with self.assertRaisesRegex(ValueError, '一维位置表'):
-                self.run_gate('phase_hall')
-            write.assert_not_called()
-            read.assert_not_called()
+    def test_medium_cannot_bypass_tables_with_a_host_only_result(self):
+        self.recipe.update(profile='medium',motor_size='中电机')
+        self.records['hall']['result']={'host_adc_path':{'node':3}}
+        with self.assertRaisesRegex(ValueError,'缺少'):
+            self.run_gate('phase_hall')
+        self.assertEqual(self.can.flash_lut['count'],0)
 
     def test_folded_hall_uses_the_same_limited_table_on_retry_and_for_following_motion(self):
         for profile, size, node, travel, pitch in (
@@ -139,19 +99,38 @@ class StageFlashTests(unittest.TestCase):
                 for key in ('raw_mm', 'truth_mm'):
                     row[key] = abs(travel)/2 * float(row[key])
             write_samples()
-            hall = analyze_capture(raw, 'hall', self.recipe['settings'])
+            if profile == 'medium':
+                # The old test sample turns at 11.9 mm, before COS can engage.
+                # New fits must retry, but a saved pre-COS-policy fit must still replay.
+                from prod_calibration import PositionNodeError
+                with self.assertRaisesRegex(PositionNodeError, '中心法复查后'):
+                    analyze_capture(raw, 'hall', self.recipe['settings'])
+                hall = analyze_capture(raw, 'hall', self.recipe['settings'], medium_cos=False)
+            else:
+                hall = analyze_capture(raw, 'hall', self.recipe['settings'])
             hall.update(hall_fitted=True, recipe=self.recipe, simulated=True)
+            if profile=='medium':
+                from prod_report import csv_rows
+                from prod_cos_lut import generate
+                data=[(leg,-i*.1,1800+i) for leg in ('outbound','return') for i in range(170)]
+                hall['hall_adc']=dict(direction=[r[0] for r in data],position_mm=[r[1] for r in data],cos_raw=[r[2] for r in data])
+                csv_rows(raw.parent/'霍尔两路原始ADC.csv',[{'方向':d,'工件位置mm':x,'Cos原始均值counts':y} for d,x,y in data])
+                hall['position_cos_lut']=generate(raw.parent,hall,self.recipe,True)
             self.records['hall'].update(folder='hall', result=hall)
             flash = {}
             zero = dict(datum=self.table['datum'], zero_rad=0., from_flash=1)
             def gate(stage):
                 return verify_stage(stage, self.session, self.recipe, can=None, simulated_flash=flash, zero_receipt=zero)
             phase = gate('phase_hall')
-            self.assertIn('position_lut_group10' if ambiguous else 'phase_hall_scale_reference', phase)
+            self.assertIn('position_lut_group10',phase)
+            self.assertEqual('position_cos_group13' in phase,profile=='medium')
+            if profile=='medium':
+                self.assertEqual(phase['position_cos_group13']['count'],31)
+                self.assertTrue(phase['position_cos_group13']['verified'])
             proof = gate('elec_alignment')
-            self.assertEqual(proof['position_lut_group10']['reused'], ambiguous)
+            self.assertTrue(proof['position_lut_group10']['reused'])
             self.assertTrue(gate('elec_alignment')['position_lut_group10']['reused'])
-            table = hall['position_lut' if ambiguous else 'alignment_position_lut']
+            table = hall['position_lut']
             self.assertEqual(flash['group10_lut', node]['codes'], table['codes'])
             board = FakeBoard0x20ELink(node)
             board.zero_from_flash = 1
@@ -229,7 +208,16 @@ class StageFlashTests(unittest.TestCase):
             self.assertEqual(self.run_gate('elec_alignment')['current_comp_groups2_5']['written_groups'], [3,5])
             self.assertEqual(writes.call_count, 2)
 
-    def test_stage_four_reuses_the_measured_ruler_corrected_group9_value(self):
+    def test_stage_four_never_reinstalls_slope_corrected_k(self):
+        self.run_gate('phase_hall')
+        record = self.results['elec_alignment']
+        record['best_k_board'] = 0.47584453225135803
+        with self.assertRaisesRegex(ValueError, '重新测量实验 3'):
+            self.run_gate('thrust_scan')
+        self.assertEqual(self.can.flash_kb_writes, 0)
+        self.assertEqual(record['best_k_board'], 0.47584453225135803)
+
+    def test_stage_four_reuses_fixed_k_and_measured_b(self):
         self.run_gate('phase_hall')
         record = self.results['elec_alignment']
         old_b = record['best_b_board']

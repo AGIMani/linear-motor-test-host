@@ -126,6 +126,9 @@ class SequenceUiOrderTests(unittest.TestCase):
             SequencePanel.start_sequence(h)
         h._clear_vector_display.assert_not_called()
         warning.assert_called_once()
+        message = warning.call_args.args[1]
+        self.assertIn('实验 1 后　模拟下发并回读组 10 和组 13', message)
+        self.assertLess(message.index('实验 1 后'), message.index('实验 2　'))
         self.assertEqual(vars(h.sequence),before)
         self.assertFalse(h.sequence_power.get())
         self.assertEqual(h.sequence_generation,0)
@@ -184,7 +187,27 @@ class SequenceUiOrderTests(unittest.TestCase):
         self.assertEqual(h.sequence.states['hall'],'done')
         self.assertTrue(h.zero_ready and h.sequence_power.get() and h.workpiece_ready.get())
         h._sequence_invalidate_firmware_check.assert_called_once()
-        h.show_page.assert_called_once_with('phase_hall')
+        h.show_page.assert_called_once_with('hall')
+        self.assertIn('实验 1 后', h.sequence_status.get())
+
+    def test_first_card_marks_done_only_after_real_board_check_for_all_profiles(self):
+        widget = Mock()
+        h = NS(sequence=SequenceController(), simulate=False, _profile_key=lambda:'medium',
+               sequence_checks={'hall':{3:(widget,'')}}, sequence_elec_flash=None)
+        def text():
+            SequencePanel._sequence_check(h, 'hall', 3, True)
+            return widget.configure.call_args.kwargs['text']
+        self.assertTrue(text().startswith('○ 实验 1 后'))
+        for profile in ('large', 'small', 'medium'):
+            h._profile_key = lambda:profile
+            h.sequence_elec_flash = (None, {'stage':'phase_hall'})
+            self.assertTrue(text().startswith('○ 实验 1 后'))
+            self.assertIn('自动全行程复测', text())
+            self.assertEqual('、13' in text(), profile=='medium')
+            h.sequence_elec_flash[1]['board_checked'] = True
+            self.assertTrue(text().startswith('✓ 实验 1 后'))
+        h.sequence.single_task = 'hall'
+        self.assertIn('手动', text())
 
     def test_single_first_worker_does_not_launch_another_experiment(self):
         h=self.running_harness(single=True)

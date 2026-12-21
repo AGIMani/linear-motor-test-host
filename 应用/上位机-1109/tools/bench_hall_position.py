@@ -43,8 +43,9 @@ class SourceHallPosition:
 
     def update(self, sample):
         p = self.profile
-        if sample.telemetry_format != "TLM3" or sample.hall_zero_angle_rad is None or sample.hall_angle_rad is None:
-            raise ValueError("逐点原公式解算需要 TLM3 的霍尔角度与零位，请使用当前 64B 遥测固件")
+        if (sample.telemetry_format not in ("TLM3", "HLP1", "HLP2")
+                or sample.hall_zero_angle_rad is None or sample.hall_angle_rad is None):
+            raise ValueError("逐点原公式解算需要 TLM3 或 HLP 的霍尔角度与零位，请使用当前 64B 遥测固件")
         values = (sample.sin_raw, sample.cos_raw, sample.hall_zero_angle_rad, sample.hall_angle_rad, sample.hall_mm)
         if not all(math.isfinite(v) for v in values) or not 0 <= sample.sin_raw <= 4095 or not 0 <= sample.cos_raw <= 4095:
             raise ValueError("霍尔原值 / 固件位置状态无效")

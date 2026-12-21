@@ -1,4 +1,4 @@
-"""Regression cases for an ambiguous scalar Hall position and independent two-channel validation."""
+"""Folded scalar Hall positions retain their prefix and the full raw scan without a host lookup."""
 import csv
 import math
 from pathlib import Path
@@ -6,7 +6,6 @@ import tempfile
 import unittest
 
 from prod_calibration import PositionNodeError
-from prod_hall_adc_path import fit_path, position_from_adc, valid_path, verified_result
 from prod_position_lut import TAG, alignment_prefix_table, make_result
 
 
@@ -28,8 +27,161 @@ class AdcPathTests(unittest.TestCase):
         return dict(simulated=True, config=dict(position_datum=TAG+1, position_zero_rad=.2,
                     can_motor_id=5, start_mm=0., end_mm=sign*2.))
 
+    @staticmethod
+    def _write_scan(folder, sign, outbound, backward):
+        rows = []
+        for leg, points in (('outbound', outbound), ('return', reversed(backward))):
+            for truth, raw in points:
+                rows.append(dict(direction=leg, raw_mm=sign*raw, truth_mm=sign*truth,
+                                 t=.01*len(rows), seq=len(rows)+1))
+        with (folder/'position_lut_samples.csv').open('w', encoding='utf8', newline='') as out:
+            writer = csv.DictWriter(out, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+        return dict(simulated=True, config=dict(start_mm=0., end_mm=sign*2.,
+                    position_datum=TAG+1, position_zero_rad=.2))
+
+    def test_repairable_end_on_either_leg_keeps_all_knots_and_all_original_frames(self):
+        from prod_position_lut import check_outbound_nodes, recorded_prefix_uses_medians
+        from prod_board_position import caption
+        straight = [(i/10, i/10) for i in range(21)]
+        # A bad median at the last ruler bin. If outbound, two Hall bins also need repair.
+        noisy = straight[:-1] + [(1.96, 1.82), (1.98, 1.82), (2., 2.)]
+        for sign in (-1, 1):
+            for leg in ('outbound', 'return'):
+                with self.subTest(sign=sign, leg=leg), tempfile.TemporaryDirectory() as name:
+                    folder = Path(name)
+                    meta = self._write_scan(folder, sign, noisy if leg == 'outbound' else straight,
+                                            straight if leg == 'outbound' else noisy)
+                    for size in ('大电机', '中电机', '小电机'):
+                        cfg = meta['config']
+                        cfg['motor_size'] = size
+                        logged = []
+                        repaired = check_outbound_nodes(folder, cfg, 30, simulated=True, log=logged.append)
+                        self.assertEqual(repaired, [sign*18, sign*19] if leg == 'outbound' else [])
+                        args = folder, meta, {}, dict(passive_current_limit_counts=30)
+                        result = make_result(*args)
+                        table = result['position_lut']
+                        self.assertEqual(table['count'], 21)
+                        self.assertNotIn('alignment_range', table)
+                        self.assertEqual(table['fine_offset_um'], [0]*21)
+                        self.assertEqual(result['group10_review']['initial_fold_bin'], 19)
+                        self.assertIsNone(result['group10_review']['fold_bin'])
+                        self.assertIn('保留全行程', logged[0])
+                        self.assertIn(logged[0], caption(result))
+                        self.assertEqual(result['series']['raw_mm'].count(sign*1.82), 2)
+                        self.assertEqual(len(result['series']['direction']), 44)
+                        self.assertFalse(recorded_prefix_uses_medians(result))
+                    old = make_result(*args, legacy_prefix=True)
+                    self.assertTrue(recorded_prefix_uses_medians(old))
+                    self.assertEqual(old['position_lut']['count'], 20)
+                    self.assertNotIn('group10_review', old)
+
+    def test_only_residual_turn_limits_the_common_prefix(self):
+        from prod_position_lut import check_outbound_nodes
+        straight = [(i/10, i/10) for i in range(21)]
+        noisy = straight[:16] + [(1.57, 1.49), (1.59, 1.49), (1.6, 1.51), (1.7, 1.52),
+                                 (1.8, 1.53), (1.9, 1.44), (2., 1.35)]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            meta = self._write_scan(folder, -1, straight, noisy)
+            logged = []
+            check_outbound_nodes(folder, meta['config'], 30, simulated=True, log=logged.append)
+            result = make_result(folder, meta, {}, dict(passive_current_limit_counts=30))
+            review = result['group10_review']
+            self.assertEqual((review['initial_fold_bin'], review['fold_bin']), (15, 18))
+            self.assertEqual(logged, [review['note']])
+            self.assertEqual(result['position_lut']['count'], 19)
+            self.assertEqual(result['position_lut']['alignment_range']['stroke_mm'], [0., -1.7])
+            self.assertIn('仍有回折', result['fit'])
+
+    def test_small_reversal_confirmed_by_last_two_centers_is_not_an_interior_retry(self):
+        from prod_position_lut import check_outbound_nodes
+        straight = [(i/10, i/10) for i in range(21)]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            meta = self._write_scan(folder, 1, straight, straight[:-1]+[(2., 1.88)])
+            self.assertEqual(check_outbound_nodes(folder, meta['config'], 30, simulated=True), [])
+            result = make_result(folder, meta, {}, dict(passive_current_limit_counts=30))
+            self.assertEqual(result['group10_review']['fold_bin'], 19)
+            self.assertEqual(result['position_lut']['count'], 20)
+
+    def test_return_center_interpolation_requires_one_continuous_capture(self):
+        from prod_position_lut import _group10_fold_bin
+        for sign in (-1, 1):
+            # The final center lies between the first two return frames.
+            readings = [(2.02, 2.02), (1.99, 1.99), (1.98, 1.8), (1.97, 1.8), (1.96, 1.8)]
+            readings.extend((i/10, i/10) for i in range(19, -1, -1))
+            pairs = [('return', sign*y, sign*x, i*.01, i+1) for i,(x,y) in enumerate(readings)]
+            self.assertIsNone(_group10_fold_bin(pairs, sign))
+            self.assertEqual(_group10_fold_bin(pairs, sign, {1}), 19)
+            for t, seq in ((0., 0), (.02, -1)):
+                broken = pairs.copy()
+                broken[0] = (*pairs[0][:3], t, seq)
+                self.assertEqual(_group10_fold_bin(broken, sign), 19)
+
+    def test_bad_interior_on_return_is_not_a_reason_to_discard_the_tail(self):
+        from prod_position_lut import check_outbound_nodes
+        straight = [(i/10, i/10) for i in range(21)]
+        noisy = straight.copy()
+        noisy[7] = (.7, .5)
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            for tail in (straight[18:], [(1.8, 1.8), (1.9, 1.7), (2., 1.6)]):
+                meta = self._write_scan(folder, 1, straight, noisy[:18]+tail)
+                with self.assertRaisesRegex(PositionNodeError, '中心法复查后，回程'):
+                    check_outbound_nodes(folder, meta['config'], 30, simulated=True)
+                with self.assertRaisesRegex(PositionNodeError, '中心法复查后，回程'):
+                    make_result(folder, meta, {}, dict(passive_current_limit_counts=30))
+
+    def test_end_fold_does_not_trigger_a_node_retry_or_pollute_earlier_knots(self):
+        from prod_position_lut import _outbound_knots, check_outbound_nodes, measured_pairs
+        for sign in (-1, 1):
+            for first_leg in ('outbound', 'return'):
+                with self.subTest(sign=sign, first_leg=first_leg), tempfile.TemporaryDirectory() as name:
+                    folder = Path(name)
+                    meta = self.make_capture(folder, sign)
+                    path = folder/'position_lut_samples.csv'
+                    with path.open(encoding='utf8', newline='') as stream:
+                        rows = list(csv.DictReader(stream))
+                    for row in rows:
+                        if row['direction'] != 'outbound':
+                            continue
+                        u = sign * float(row['truth_mm'])
+                        if u <= 1.4:
+                            x = u + .001 if u else 0.
+                        elif first_leg == 'outbound':
+                            # The folded tail re-enters the 0.8 and 0.7 mm bins.
+                            x = .8 if u <= 1.8 else .7
+                        else:
+                            # The return leg folds first. The outbound fault is beyond its peak.
+                            x = 1.5 if u <= 1.6 else 1.7 if u <= 1.7 else 1.6 if u <= 1.8 else u
+                        row['raw_mm'] = sign * x
+                    if first_leg == 'return':
+                        rows = rows[401:] + rows[:401]
+                    with path.open('w', encoding='utf8', newline='') as stream:
+                        writer = csv.DictWriter(stream, fieldnames=rows[0])
+                        writer.writeheader()
+                        writer.writerows(rows)
+                    cfg = meta['config']
+                    pairs = measured_pairs(folder, cfg, 30, simulated=True)
+                    outbound = [i for i, p in enumerate(pairs) if p[0] == 'outbound']
+                    with self.assertRaises(PositionNodeError):
+                        _outbound_knots(pairs, outbound, sign)
+                    self.assertEqual(check_outbound_nodes(folder, cfg, 30, simulated=True), [])
+                    result = make_result(folder, meta, {}, dict(passive_current_limit_counts=30))
+                    table = result['position_lut']
+                    self.assertTrue(result['quality_valid'])
+                    self.assertEqual(table['alignment_range']['requested_stroke_mm'], [0., sign*2.])
+                    self.assertLess(abs(table['alignment_range']['stroke_mm'][1]), 1.4)
+                    self.assertEqual(table['outbound_counts'][7:9], [20, 20])
+                    self.assertEqual(table['count'], 15)
+                    self.assertEqual(result['outbound_points'], 401)
+                    self.assertEqual(result['return_points'], 401)
+                    self.assertEqual(max(map(abs, result['series']['position_mm'])), 2.)
+
     def test_fine_node_fold_rejects_both_whole_stroke_and_prefix_even_with_adc(self):
-        from prod_position_lut import measured_pairs
+        from prod_position_lut import check_outbound_nodes, measured_pairs
         for sign in (-1, 1):
             with self.subTest(sign=sign), tempfile.TemporaryDirectory() as name:
                 folder = Path(name)
@@ -46,6 +198,8 @@ class AdcPathTests(unittest.TestCase):
                     writer = csv.DictWriter(stream, fieldnames=rows[0])
                     writer.writeheader()
                     writer.writerows(rows)
+                with self.assertRaisesRegex(PositionNodeError, '节点回折'):
+                    check_outbound_nodes(folder, meta['config'], 30, simulated=True)
                 with self.assertRaisesRegex(PositionNodeError, '节点回折') as failed:
                     make_result(folder, meta, {}, dict(passive_current_limit_counts=30))
                 pairs = measured_pairs(folder, meta['config'], 30, simulated=True)
@@ -53,24 +207,21 @@ class AdcPathTests(unittest.TestCase):
                     alignment_prefix_table(pairs, meta['config'], .1)
                 self.assertEqual(str(prefix.exception), str(failed.exception))
 
-    def test_fold_uses_outbound_adc_only_in_both_directions_of_travel(self):
-        for sign in (1, -1):
+    def test_fold_does_not_use_adc_to_fabricate_a_feedback_curve(self):
+        from prod_board_position import presentation
+        for sign in (1,-1):
             with self.subTest(sign=sign), tempfile.TemporaryDirectory() as name:
                 folder=Path(name)
-                settings=dict(passive_current_limit_counts=30)
-                result=make_result(folder,self.make_capture(folder,sign),{},settings)
-                self.assertNotIn('position_lut',result)
-                self.assertTrue(valid_path(result['host_adc_path']))
-                self.assertLess(result['metrics']['return_validation']['after']['rmse_mm'],.1)
-                altered=make_result(folder,self.make_capture(folder,sign,return_offset=3),{},settings)
-                self.assertEqual(altered['host_adc_path'],result['host_adc_path'])
-                self.assertGreater(altered['metrics']['return_validation']['after']['rmse_mm'],
-                                   result['metrics']['return_validation']['after']['rmse_mm'])
-                with self.assertRaisesRegex(ValueError,'回程验证超限'):
-                    make_result(folder,self.make_capture(folder,sign,return_offset=80),{},settings)
-                with self.assertRaisesRegex(ValueError,'回程验证超限'):
-                    make_result(folder,self.make_capture(folder,sign,return_offset=3),{},
-                                dict(settings,hall_validation_rmse_mm=.002))
+                config=dict(passive_current_limit_counts=30)
+                first=make_result(folder,self.make_capture(folder,sign),{},config)
+                second=make_result(folder,self.make_capture(folder,sign,return_offset=80),{},config)
+                self.assertNotIn('host_adc_path',first)
+                self.assertEqual(first['position_lut'],second['position_lut'])
+                series,metrics,real=presentation(first)
+                self.assertFalse(real)
+                self.assertFalse(metrics)
+                self.assertFalse(any(series['fit_mask']))
+                self.assertEqual(max(map(abs,series['position_mm'])),2.)
 
     def test_ambiguous_end_is_excluded_for_every_motor_size(self):
         with tempfile.TemporaryDirectory() as name:
@@ -86,38 +237,9 @@ class AdcPathTests(unittest.TestCase):
                         self.assertEqual(scope['requested_stroke_mm'], [0., sign*2.])
                         stop = scope['stroke_mm'][1]
                         self.assertTrue(0 < sign*stop < 1.4)
-                        self.assertLessEqual(max(map(abs, result['series']['position_mm'])), abs(stop))
+                        self.assertEqual(max(map(abs,result['series']['position_mm'])),2.)
                         self.assertGreater(scope['return_points'], 0)
                         self.assertTrue(all(n > 0 for n in table['outbound_counts']))
-
-    def test_only_medium_reports_both_return_errors_above_the_old_limits(self):
-        with tempfile.TemporaryDirectory() as name:
-            folder = Path(name)
-            meta = self.make_capture(folder, return_offset=80)
-            for node in (2, 5):
-                meta['config'].update(can_motor_id=node, motor_size='中电机')
-                for explicit in ({}, dict(hall_validation_rmse_mm=.001, hall_validation_max_mm=.002)):
-                    settings = dict(passive_current_limit_counts=30, **explicit)
-                    with self.subTest(node=node, settings=settings):
-                        result = make_result(folder, meta, {}, settings)
-                        self.assertEqual(result['profile']['motor_size'], '中电机')
-                        self.assertFalse(result['limits_configured'])
-                        error = result['metrics']['return_validation']['after']
-                        self.assertGreater(error['rmse_mm'], .1)
-                        self.assertGreater(error['max_abs_mm'], .3)
-                        result['comparison_frame'] = {'datum': TAG+1}
-                        self.assertTrue(verified_result(result))
-                        result['recipe'] = dict(profile='medium', motor_id=node, settings=settings)
-                        self.assertTrue(verified_result(result))
-                        result['recipe']['profile'] = 'small'
-                        self.assertFalse(verified_result(result))
-                        result['recipe']['profile'] = 'medium'
-                        error['rmse_mm'] += .01
-                        self.assertFalse(verified_result(result))
-            for size, node in (('小电机', 2), ('大电机', 3)):
-                meta['config'].update(can_motor_id=node, motor_size=size)
-                with self.subTest(size=size), self.assertRaisesRegex(ValueError, '回程验证超限'):
-                    make_result(folder, meta, {'motor_size':size}, dict(passive_current_limit_counts=30))
 
     def test_each_size_detects_a_fold_on_the_return_leg_alone(self):
         with tempfile.TemporaryDirectory() as name:
@@ -137,37 +259,23 @@ class AdcPathTests(unittest.TestCase):
                 with self.subTest(size=size):
                     meta['config'].update(motor_size=size, can_motor_id=node)
                     result = make_result(folder, meta, {'motor_size':size}, dict(passive_current_limit_counts=30))
-                    table = result['alignment_position_lut']
+                    table = result['position_lut']
                     self.assertLess(table['alignment_range']['stroke_mm'][1], 1.4)
-                    self.assertIn('host_adc_path', result)
+                    self.assertNotIn('host_adc_path', result)
 
-    def test_error_plot_uses_only_retained_points_for_both_curves_and_rmse(self):
+    def test_error_plot_excludes_predictions_but_keeps_raw_end(self):
         from matplotlib.figure import Figure
         from prod_report import _draw_hall_position_axes
-        for sign in (-1, 1):
-            with self.subTest(sign=sign), tempfile.TemporaryDirectory() as name:
-                folder = Path(name)
-                meta = self.make_capture(folder, sign, return_offset=3)
-                result = make_result(folder, meta, {'motor_size':'小电机'}, dict(passive_current_limit_counts=30))
-                s = result['series']
-                start, end = result['alignment_position_lut']['alignment_range']['stroke_mm']
-                lo, hi = sorted((start, end))
-                axes = Figure().subplots(2, 1)
-                _draw_hall_position_axes(axes, result, show_rmse=True)
-                for axis, leg in zip(axes, ('outbound', 'return')):
-                    rows = [i for i, x in enumerate(s['position_mm']) if s['direction'][i] == leg and lo <= x <= hi]
-                    self.assertLess(len(rows), s['direction'].count(leg))
-                    labels = {line.get_label():line for line in axis.lines}
-                    errors = []
-                    for label, column in (('修正前', 'raw_mm'), ('修正后', 'corrected_mm')):
-                        xs = [s['position_mm'][i] for i in rows]
-                        ys = [s[column][i]-s['position_mm'][i] for i in rows]
-                        self.assertEqual(list(labels[label].get_xdata()), xs)
-                        self.assertEqual(list(labels[label].get_ydata()), ys)
-                        errors.append(math.sqrt(sum(v*v for v in ys)/len(ys)))
-                    self.assertEqual(tuple(axis.get_xlim()), (lo, hi))
-                    self.assertIn(f'RMSE {errors[0]:.4f} → {errors[1]:.4f} mm', axis.get_title())
-                self.assertEqual(len(s['position_mm']), 802)
+        with tempfile.TemporaryDirectory() as name:
+            folder=Path(name)
+            data=make_result(folder,self.make_capture(folder,sign=-1),{},dict(passive_current_limit_counts=30))
+            axes=Figure().subplots(2,1)
+            _draw_hall_position_axes(axes,data,show_rmse=True)
+            for axis in axes:
+                self.assertLessEqual(axis.get_xlim()[0], -2.)
+                self.assertIn('尚无板端复测',axis.get_title())
+                self.assertNotIn('RMSE',axis.get_title())
+                self.assertNotIn('修正后',axis.get_legend_handles_labels()[1])
 
     def test_speed_overlays_share_the_reference_tables_retained_range(self):
         import json
@@ -238,92 +346,3 @@ class AdcPathTests(unittest.TestCase):
                         expected = outbound_error if leg == 'outbound' else '单调板表区间'
                         with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, expected):
                             fit(sign, leg, evidence)
-
-    def test_projected_position_needs_only_the_two_adc_values(self):
-        table=dict(version=1,step_mm=.1,datum=TAG+1,zero_rad=0.,node=5,
-                   position_mm=[0.,.1,.2],adc=[[1500,1600],[1600,1610],[1700,1620]],
-                   outbound_counts=[10,10,10])
-        self.assertAlmostEqual(position_from_adc(table,[[1550,1605]])[0],.05)
-        with self.assertRaises(ValueError):
-            position_from_adc(table,[[float('nan'),1605]])
-
-    def test_only_medium_resolves_a_quantized_tie_from_outbound_frames(self):
-        # At 0.1 and 0.2 mm both component medians are identical, but the
-        # measured distributions have different centers within the ADC count.
-        pairs, adc = [], []
-        for x, cos in [(0., [2000]*5), (.1, [2003, 2003, 2004, 2004, 2004]),
-                       (.2, [2004, 2004, 2004, 2005, 2005]), (.3, [2008]*5)]:
-            for reading in cos:
-                pairs.append(('outbound', x, x, .01*len(pairs), len(pairs)))
-                adc.append((1500, reading))
-        config = dict(can_motor_id=2, position_datum=TAG+1, position_zero_rad=0., start_mm=0.)
-        for size in ('小电机', '大电机', None):
-            with self.subTest(size=size), self.assertRaises(ValueError):
-                fit_path(pairs, adc, dict(config, motor_size=size))
-        for size in ('小电机', '大电机', '中电机'):
-            with self.subTest(retained=size):
-                table = fit_path(pairs, adc, dict(config, motor_size=size), retained_prefix=True)
-                self.assertTrue(valid_path(table))
-                with self.assertRaises(ValueError):
-                    fit_path(pairs, [(1500, 2000)]*len(adc), dict(config, motor_size=size), retained_prefix=True)
-        medium = dict(config, motor_size='中电机')
-        with self.assertRaises(ValueError):
-            fit_path(pairs, adc, medium, motor_size='小电机')
-        table = fit_path(pairs, adc, medium)
-        self.assertTrue(valid_path(table))
-        self.assertLess(table['adc'][1][1], table['adc'][2][1])
-        self.assertEqual(table, fit_path(pairs+[('return', 10., 10., 1., 99)],
-                                         adc+[(0, 0)], medium))
-        with self.assertRaises(ValueError):
-            fit_path(pairs[:5]+pairs[10:], adc[:5]+adc[10:], medium)
-        with self.assertRaises(ValueError):
-            fit_path(pairs, [(1500, 2000)]*len(adc), medium)
-
-    def test_medium_zero_reference_uses_only_the_stationary_outbound_start(self):
-        settings = dict(passive_current_limit_counts=30)
-        with tempfile.TemporaryDirectory() as name:
-            folder = Path(name)
-            meta = self.make_capture(folder)
-            meta['config']['motor_size'] = '中电机'
-            path = folder/'position_lut_samples.csv'
-            with path.open(encoding='utf-8', newline='') as src:
-                rows = list(csv.DictReader(src))
-            stationary = [dict(rows[0], sin_raw=1500 + i%4) for i in range(20)]
-            rows = stationary + rows
-            for i, row in enumerate(rows):
-                row.update(t=i*.01, seq=i+1)
-
-            def calculate():
-                with path.open('w', encoding='utf-8', newline='') as dst:
-                    writer = csv.DictWriter(dst, fieldnames=rows[0])
-                    writer.writeheader()
-                    writer.writerows(rows)
-                return make_result(folder, meta, {'motor_size':'中电机'}, settings)
-
-            result = calculate()
-            table = result['host_adc_path']
-            self.assertEqual(table['version'], 2)
-            reference = table['outbound_zero']
-            self.assertGreaterEqual(reference['frames'], len(stationary))
-            self.assertNotEqual(reference['offset_mm'], 0.)
-            self.assertAlmostEqual(sum(result['series']['corrected_mm'][:reference['frames']]) /
-                                   reference['frames'], reference['scale_mm'])
-            result.update(comparison_frame={'datum':TAG+1}, recipe={'profile':'medium', 'motor_id':5})
-            self.assertTrue(verified_result(result))
-            result['recipe']['profile'] = 'small'
-            self.assertFalse(verified_result(result))
-            result['recipe']['profile'] = 'medium'
-            reference['frames'] += 1
-            self.assertFalse(verified_result(result))
-            reference['frames'] -= 1
-            for row in rows:
-                if row['direction'] == 'return':
-                    row['sin_raw'] = float(row['sin_raw']) + 4
-            self.assertEqual(calculate()['host_adc_path'], table)
-            settings.update(hall_validation_rmse_mm=.001, hall_validation_max_mm=.001)
-            measured = calculate()
-            measured.update(comparison_frame={'datum': TAG+1},
-                            recipe=dict(profile='medium', motor_id=5, settings=settings))
-            self.assertGreater(measured['metrics']['return_validation']['after']['rmse_mm'], .001)
-            self.assertTrue(verified_result(measured))
-

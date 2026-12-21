@@ -10,8 +10,8 @@ from unittest.mock import patch
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP/'tools')]
 from prod_force_acceptance import REPORT_ANCHOR
-from prod_report import FORCE_REPORT_META, SUMMARY_DIR, Workpiece, save_json
-from prod_force_report_export import current_report
+from prod_report import CURVE_VIEWER_META, FORCE_REPORT_META, REPORT_LAYOUT_META, SUMMARY_DIR, Workpiece, save_json
+from prod_force_report_export import current_report, export_batch
 import test_sequence_power_consent as ui_fixture
 
 
@@ -51,8 +51,9 @@ class ForceReportButtonsTests(unittest.TestCase):
             button.invoke()
             opened.assert_called_once_with(report.resolve().as_uri()+'#'+REPORT_ANCHOR)
             opened.reset_mock()
-            report.write_text('<html>'+FORCE_REPORT_META+'<meta name="report-curve-viewer" content="2">'
-                              '切换曲线时自动缩放的旧报告</html>', encoding='utf-8')
+            report.write_text('<html><meta name="experiment-1-force-report" content="1">'
+                              + CURVE_VIEWER_META + REPORT_LAYOUT_META + '旧版超限占比</html>', encoding='utf-8')
+            self.assertFalse(current_report(report, session.folder/'工件记录.json'))
             files = [p for p in session.folder.rglob('*') if p.is_file()]
             before = {p: hashlib.sha256(p.read_bytes()).digest() for p in files}
             button.invoke()
@@ -61,6 +62,10 @@ class ForceReportButtonsTests(unittest.TestCase):
             upgraded = report.with_name('含实验1判定_测试报告.html')
             opened.assert_called_once_with(upgraded.resolve().as_uri()+'#'+REPORT_ANCHOR)
             self.assertTrue(current_report(upgraded, session.folder/'工件记录.json'))
+            new_html = upgraded.read_text(encoding='utf-8')
+            self.assertIn(FORCE_REPORT_META, new_html)
+            self.assertIn('不合格品', new_html)
+            self.assertNotIn('超限占比', new_html)
             self.assertEqual(before, {p: hashlib.sha256(p.read_bytes()).digest() for p in files})
         with patch('prod_app.filedialog.askdirectory', return_value=str(session.folder)), \
                 patch.object(app, 'open_path') as opened:
@@ -68,7 +73,11 @@ class ForceReportButtonsTests(unittest.TestCase):
             self.assertFalse(app.busy)
             self.wait_export()
             index = opened.call_args.args[0]
-        self.assertIn('不合格 1 份', index.read_text(encoding='utf-8'))
+        summary = index.read_text(encoding='utf-8')
+        self.assertIn('不合格 1 份', summary)
+        for text in ('摩擦力峰值', '摩擦力平均值', '摩擦力分级', '20.0000 N', '不合格品'):
+            self.assertIn(text, summary)
+        self.assertNotIn('摩擦力超限点', summary)
         motor, = index.parent.glob('*_重要数据参数.html')
         self.assertIn('id="'+REPORT_ANCHOR+'"', motor.read_text(encoding='utf-8'))
         self.assertEqual(before, {p: hashlib.sha256(p.read_bytes()).digest() for p in files})
@@ -90,3 +99,21 @@ class ForceReportButtonsTests(unittest.TestCase):
         with patch.object(app, 'recipe', return_value=dict(self.recipe, serial='另一台')):
             app._sync_manual_force_controls()
             self.assertEqual(str(app.force_acceptance_report_button['state']), 'disabled')
+
+    def test_batch_counts_a_b_reject_and_unassessed_separately(self):
+        root = self.app.results_root
+        folders = [self.session.folder]  # Original fixture exceeds the B peak.
+        for name, friction in [('正常', 1), ('缺陷', 1.5), ('缺测', None)]:
+            recipe = dict(self.recipe, serial=name, profile='small', motor_size='小电机', motor_id=4)
+            session = Workpiece(root, recipe, simulate=True)
+            folder = session.start('hall')
+            pairs = [dict(target_stroke_mm=-2, status='已配对', friction_force_N=friction, cogging_force_N=0)]
+            result = dict(quality_valid=True, force=dict(pairs=pairs))
+            save_json(folder/'结果.json', result)
+            session.complete(SimpleNamespace(task='hall', state='completed', error='', result=result))
+            folders.append(session.folder)
+        index = export_batch(root, root/'离线汇总', True, records=folders)
+        summary = index.read_text(encoding='utf-8')
+        for label in ('已导出 4 份', 'A类（正常品）1 份', 'B类（缺陷品）1 份', '不合格 1 份', '未判定 1 份'):
+            self.assertIn(label, summary)
+        self.assertIn('F1 / 4', summary)

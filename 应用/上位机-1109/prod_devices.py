@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import math
 import struct
@@ -301,7 +302,9 @@ class CanLink(PositionCalibrationLink):
         self.motor_id = int(cfg["can"].get("motor_id", 0))
         self.samples: deque[TelemetrySample] = deque(maxlen=30000)
         self.halls = deque(maxlen=30000)
-        # Keep incomplete-current TLM3 only in the experiment-1 Hall stream.
+        # Ignore unsolicited diagnostics outside the requesting connection.
+        self._hlp_bus = None
+        # Keep incomplete-current TLM3/HLP only in the experiment-1 Hall stream.
         self._passive_halls = deque(maxlen=self.halls.maxlen)
         self._passive_seq = 0
         self._partial_passive_sample = None
@@ -345,8 +348,8 @@ class CanLink(PositionCalibrationLink):
         self.disable_and_verify()
         return self._hall_parameters(values, timeout, cancel)
 
-    def read_hall_parameters(self, timeout=2.):
-        return self._hall_parameters(None, timeout)
+    def read_hall_parameters(self, timeout=2., *, retries=1, cancel=None, on_retry=None):
+        return self._hall_parameters(None, timeout, cancel, read_retries=retries, on_retry=on_retry)
 
     def read_control_parameters(self, timeout=1., cancel=None):
         """Read 0x20D group 0 on the shared RX thread; never write parameters."""
@@ -382,7 +385,7 @@ class CanLink(PositionCalibrationLink):
                 if self.control_param_broker is broker:
                     self.control_param_broker = None
 
-    def _hall_parameters(self, values, timeout=2., cancel=None):
+    def _hall_parameters(self, values, timeout=2., cancel=None, *, read_retries=1, on_retry=None):
         """Read or reconcile a Hall Flash transaction on one live node and connection."""
         from bench_hall_flash import ReplyBroker, request_params, validate_params
         from hcanbus_fd import CanTransmitError
@@ -400,6 +403,8 @@ class CanLink(PositionCalibrationLink):
                     or self.channel != channel or self.stop_event is not stop or stop.is_set()):
                 raise DeviceError('霍尔参数操作期间 CAN 连接、通道或节点改变')
             if cancel is not None and cancel.is_set():
+                if values is None:
+                    raise DeviceError('组 6 霍尔参数读取已停止')
                 raise DeviceError('霍尔参数操作已停止；若已发送保存，请刷新参数核对')
 
         last_send = None
@@ -430,13 +435,24 @@ class CanLink(PositionCalibrationLink):
             raise DeviceError(f'霍尔参数通信恢复后未收到 Motor {node} 的新遥测')
 
         def read():
-            try:
-                reply = request_params(broker, send, node, timeout=timeout)
-            except (CanTransmitError, TimeoutError):
-                recover()
-                reply = request_params(broker, send, node, timeout=timeout)
-            check_scope()
-            return reply
+            attempt = 0
+            while True:
+                try:
+                    reply = request_params(broker, send, node, timeout=timeout)
+                except (CanTransmitError, TimeoutError) as exc:
+                    check_scope()
+                    if attempt >= read_retries:
+                        raise
+                    attempt += 1
+                    if on_retry is not None:
+                        on_retry(attempt)
+                    # Recover once on a lost reply. Further reads require live
+                    # telemetry in send(), without resetting a healthy adapter.
+                    if attempt == 1 or isinstance(exc, CanTransmitError):
+                        recover()
+                    continue
+                check_scope()
+                return reply
 
         def same_flash(reply, target):
             actual, source = reply
@@ -678,6 +694,8 @@ class CanLink(PositionCalibrationLink):
                 except Exception:
                     with self.lock:self.bad_frames+=1
                     continue
+                if packet['telemetry_format'] in ('HLP1', 'HLP2') and self._hlp_bus is not bus:
+                    continue
                 sample=TelemetrySample(time.monotonic(),time.time(),payload.hex(),packet,self.rx_count+1)
                 try:
                     hall = HallSample(sample.t,sample.host_s,packet['hall_sin_raw'],packet['hall_cos_raw'],packet['pos_act'],sample.raw_hex,sample.seq,
@@ -693,7 +711,7 @@ class CanLink(PositionCalibrationLink):
                     if hall is not None:
                         passive = hall if hall.seq == self._passive_seq else replace(hall, seq=self._passive_seq)
                         self._passive_halls.append(passive)
-                    if packet['telemetry_format'] == 'TLM3' and not packet['current_valid']:
+                    if packet['telemetry_format'] in ('TLM3', 'HLP1', 'HLP2') and not packet['current_valid']:
                         self._partial_passive_sample = sample
                         self.bad_frames += 1
                         continue
@@ -1022,15 +1040,93 @@ class CanLink(PositionCalibrationLink):
         with self.lock:
             return list(self._passive_halls)
 
-    def check_passive_hall(self, limit_counts=30.0):
+    @contextmanager
+    def position_comparison(self, job, limit):
+        """Only the independent medium-motor pass may replace TLM3 with HLP."""
+        client, bus, node, stop = self.client, self.bus, self.motor_id, self.stop_event
+        if (not getattr(job, 'board_check', None) or job.recipe['profile'] != 'medium'
+                or job.recipe['motor_id'] != node or client is None or job.resume):
+            raise DeviceError('同帧位置采集仅适用于当前中电机的独立复测')
+
+        def connected():
+            return (self.client is client and self.bus is bus and self.motor_id == node
+                    and self.stop_event is stop and not stop.is_set())
+
+        def request(active):
+            if not connected():
+                raise DeviceError('位置复测期间 CAN 连接或电机节点改变')
+            client._send(0x228, bytes((node, int(active), 2 if active else 0, 0, 0, 0, 0, 0)))
+
+        def wait_format(start, *, restoring=False):
+            legacy = False
+            while time.monotonic() - start < .55:
+                job.check()
+                if not connected():
+                    raise DeviceError('位置复测期间 CAN 连接或电机节点改变')
+                sample = self.check_passive_hall(limit, formats=('TLM3', 'HLP1', 'HLP2'))
+                if sample.t >= start:
+                    fmt = sample.packet['telemetry_format']
+                    if not restoring and fmt in ('HLP1', 'HLP2'):
+                        return fmt
+                    if fmt == 'TLM3' and 'hall_raw_position_mm' in sample.packet:
+                        if restoring:
+                            return fmt
+                        legacy = True
+                time.sleep(.01)
+            if not restoring and legacy:
+                return 'TLM3'
+            raise DeviceError('未收到新鲜的板端位置遥测，请检查统一测试固件和直连 CAN')
+
+        job.check()
+        self.check_passive_hall(limit)
+        with self.lock:
+            if self._hlp_bus is not None or not connected():
+                raise DeviceError('位置复测连接已变更或正在使用')
+            self._hlp_bus = bus
+        active = True
+        try:
+            request(True)
+            fmt = wait_format(time.monotonic())
+            if fmt == 'TLM3':
+                request(False)
+                active = False
+                wait_format(time.monotonic(), restoring=True)
+                job.log('未收到 HLP，按 TLM3/L1 复测原始位置与实际反馈，无法单独评价 COS')
+            else:
+                job.log(f'{fmt} 复测原始霍尔、仅组 10 和组 10 + 组 13 融合输出')
+            refresh = time.monotonic() + .45
+
+            def check():
+                nonlocal refresh
+                if not connected():
+                    raise DeviceError('位置复测期间 CAN 连接或电机节点改变')
+                sample = self.check_passive_hall(limit, formats=(fmt,))
+                if active and time.monotonic() >= refresh:
+                    request(True)
+                    refresh = time.monotonic() + .45
+                return sample
+
+            yield fmt, check
+        finally:
+            try:
+                if active and connected():
+                    request(False)
+            finally:
+                with self.lock:
+                    self._hlp_bus = None
+        # On normal completion restore ordinary telemetry before parameter queries.
+        if active:
+            wait_format(time.monotonic(), restoring=True)
+
+    def check_passive_hall(self, limit_counts=30.0, *, formats=('TLM3',)):
         from bench_telemetry import PASSIVE_CURRENT_FIELDS, PassiveCurrentExceeded, passive_current_complete
         deadline = time.monotonic() + .12
         while True:
             with self.lock:
                 sample = self._partial_passive_sample or self.latest
             self._check_telemetry_age(sample, 1.)
-            if sample.packet.get('telemetry_format') != 'TLM3':
-                raise DeviceError('霍尔测量需要 TLM3 64 字节遥测（含独立霍尔角和零位）')
+            if sample.packet.get('telemetry_format') not in formats:
+                raise DeviceError('霍尔测量需要 ' + '/'.join(formats) + ' 64 字节遥测，采集期间禁止切换格式')
             values = (sample.packet.get(key) for key in PASSIVE_CURRENT_FIELDS)
             try:
                 if passive_current_complete(values, limit_counts):

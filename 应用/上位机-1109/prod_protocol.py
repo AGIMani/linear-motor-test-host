@@ -52,7 +52,8 @@ class MotorCtrlClient:
                     payload = payload[:10] + b'\x01' + payload[11:]
                 elif can_id == 0x221:
                     payload = payload[:3] + b'\x01' + payload[4:]
-            if (self._vector_scan or self._phase_hall) and can_id in (0x206, 0x221):
+            if can_id == 0x228 or ((self._vector_scan or self._phase_hall) and can_id in (0x206, 0x221)):
+                # HLP renewal shares the motion guard loop. Bound its wait, too.
                 # The board watchdog is 500 ms. A default 1000 ms driver wait
                 # would block force/position supervision after one failed send.
                 send_fd = getattr(self.bus, 'send_fd', None)

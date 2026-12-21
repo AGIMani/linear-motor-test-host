@@ -1,0 +1,90 @@
+<svg width="1200" height="1510" viewBox="0 0 1200 1510" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+<title id="title">上位机 1218 · 位置补偿表与板端复测</title>
+<desc id="desc">大、小电机全行程复核。中电机严格检查 0 至 14.2 毫米，再验证组 10 融合入口和独立组 13。组 10 按磁栅行程检查往返覆盖，大电机 19 mm、中电机 15 mm、小电机 12 mm。实验 1 后三种电机按规格核对位置表。回读一致且安全检查通过后自动全行程复测，复测通过后自动进入实验 2，异常暂停。</desc>
+<g font-family="Microsoft YaHei,Microsoft YaHei UI,sans-serif" font-weight="400">
+<rect x="0" y="0" width="1200" height="1510" rx="0" fill="white" stroke="none" stroke-width="2"/>
+<rect x="14" y="14" width="1172" height="132" rx="19" fill="#122F4A" stroke="none" stroke-width="2"/>
+<rect x="47" y="45" width="126" height="66" rx="11" fill="#285479" stroke="none" stroke-width="2"/>
+<text x="110" y="89" font-size="32" font-weight="700" fill="white" text-anchor="middle">1218</text>
+<text x="210" y="68" font-size="34" font-weight="700" fill="white" text-anchor="start">实验 1　全行程往返采集</text>
+<text x="210" y="112" font-size="25" font-weight="400" fill="#DEEFFD" text-anchor="start">同步记录磁栅位置、原始霍尔位置和 SIN、COS 原始 ADC</text>
+<path d="M301 146v35m-8 -8l8 8 8 -8" fill="none" stroke="#1F56A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="14" y="188" width="574" height="772" rx="18" fill="#F3F8FE" stroke="#BFD4EE" stroke-width="2"/>
+<text x="301" y="239" font-size="30" font-weight="700" fill="#1F56A3" text-anchor="middle">大、小电机　仅组 10</text>
+<path d="M899 146v35m-8 -8l8 8 8 -8" fill="none" stroke="#006E61" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="612" y="188" width="574" height="772" rx="18" fill="#F1FBF8" stroke="#ADDCCC" stroke-width="2"/>
+<text x="899" y="239" font-size="30" font-weight="700" fill="#006E61" text-anchor="middle">中电机　组 10 + 组 13</text>
+<rect x="32" y="265" width="538" height="143" rx="13" fill="white" stroke="#BFD4EE" stroke-width="2"/>
+<rect x="50" y="284" width="44" height="40" rx="9" fill="#F3F8FE" stroke="none" stroke-width="2"/>
+<text x="72" y="313" font-size="23" font-weight="700" fill="#1F56A3" text-anchor="middle">1</text>
+<text x="109" y="313" font-size="26" font-weight="700" fill="#1F56A3" text-anchor="start">全行程检查，两端都算</text>
+<text x="54" y="354" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">去、回程分别检查霍尔轨迹。</text>
+<text x="54" y="388" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">去程还要检查组 10 补偿后的节点。</text>
+<path d="M301 410v20m-8 -8l8 8 8 -8" fill="none" stroke="#1F56A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="32" y="434" width="538" height="143" rx="13" fill="white" stroke="#BFD4EE" stroke-width="2"/>
+<rect x="50" y="453" width="44" height="40" rx="9" fill="#F3F8FE" stroke="none" stroke-width="2"/>
+<text x="72" y="482" font-size="23" font-weight="700" fill="#1F56A3" text-anchor="middle">2</text>
+<text x="109" y="482" font-size="26" font-weight="700" fill="#1F56A3" text-anchor="start">发现持平或回折，先用中心法</text>
+<text x="54" y="523" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">对异常相邻档一次重算，再复查全程。</text>
+<text x="54" y="557" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">末端恢复单调就保留，不提前截短。</text>
+<path d="M301 579v20m-8 -8l8 8 8 -8" fill="none" stroke="#1F56A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="32" y="603" width="538" height="143" rx="13" fill="white" stroke="#BFD4EE" stroke-width="2"/>
+<rect x="50" y="622" width="44" height="40" rx="9" fill="#F3F8FE" stroke="none" stroke-width="2"/>
+<text x="72" y="651" font-size="23" font-weight="700" fill="#1F56A3" text-anchor="middle">3</text>
+<text x="109" y="651" font-size="26" font-weight="700" fill="#1F56A3" text-anchor="start">末端仍回折，才截去无效段</text>
+<text x="54" y="692" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">按两程共同有效范围截取。</text>
+<text x="54" y="726" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">去程制表，回程校验，零点补偿为 0。</text>
+<path d="M301 748v20m-8 -8l8 8 8 -8" fill="none" stroke="#1F56A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="32" y="772" width="538" height="166" rx="13" fill="white" stroke="#BFD4EE" stroke-width="2"/>
+<rect x="50" y="791" width="44" height="40" rx="9" fill="#F3F8FE" stroke="none" stroke-width="2"/>
+<text x="72" y="820" font-size="23" font-weight="700" fill="#1F56A3" text-anchor="middle">4</text>
+<text x="109" y="820" font-size="26" font-weight="700" fill="#1F56A3" text-anchor="start">校验组 10 的范围与节点</text>
+<text x="54" y="861" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">表内节点须单调，缺档和码值须合规。</text>
+<text x="54" y="895" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">有效段仍有异常就降速重采。</text>
+<text x="54" y="929" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">重试用尽时停止。</text>
+<rect x="630" y="265" width="538" height="143" rx="13" fill="white" stroke="#ADDCCC" stroke-width="2"/>
+<rect x="648" y="284" width="44" height="40" rx="9" fill="#F1FBF8" stroke="none" stroke-width="2"/>
+<text x="670" y="313" font-size="23" font-weight="700" fill="#006E61" text-anchor="middle">1</text>
+<text x="707" y="313" font-size="26" font-weight="700" fill="#006E61" text-anchor="start">严格检查 0～14.2 mm</text>
+<text x="652" y="354" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">含 14.2 mm 档，去、回程都要单调。</text>
+<text x="652" y="388" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">中心法复核后仍异常就降速重采。</text>
+<path d="M899 410v20m-8 -8l8 8 8 -8" fill="none" stroke="#006E61" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="630" y="434" width="538" height="143" rx="13" fill="white" stroke="#ADDCCC" stroke-width="2"/>
+<rect x="648" y="453" width="44" height="40" rx="9" fill="#F1FBF8" stroke="none" stroke-width="2"/>
+<text x="670" y="482" font-size="23" font-weight="700" fill="#006E61" text-anchor="middle">2</text>
+<text x="707" y="482" font-size="26" font-weight="700" fill="#006E61" text-anchor="start">越过 14.2 mm 后允许回折</text>
+<text x="652" y="523" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">组 10 只用两程共同的单调段。</text>
+<text x="652" y="557" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">保留完整往返 ADC，供组 13 制表。</text>
+<path d="M899 579v20m-8 -8l8 8 8 -8" fill="none" stroke="#006E61" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="630" y="603" width="538" height="143" rx="13" fill="white" stroke="#ADDCCC" stroke-width="2"/>
+<rect x="648" y="622" width="44" height="40" rx="9" fill="#F1FBF8" stroke="none" stroke-width="2"/>
+<text x="670" y="651" font-size="23" font-weight="700" fill="#006E61" text-anchor="middle">3</text>
+<text x="707" y="651" font-size="26" font-weight="700" fill="#006E61" text-anchor="start">验证 14.2～15.0 mm 融合入口</text>
+<text x="652" y="692" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">去程须有表内样本满足 G ＜ −14.2 mm。</text>
+<text x="652" y="726" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">仅表外越界不算，未通过就降速重采。</text>
+<path d="M899 748v20m-8 -8l8 8 8 -8" fill="none" stroke="#006E61" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="630" y="772" width="538" height="166" rx="13" fill="white" stroke="#ADDCCC" stroke-width="2"/>
+<rect x="648" y="791" width="44" height="40" rx="9" fill="#F1FBF8" stroke="none" stroke-width="2"/>
+<text x="670" y="820" font-size="23" font-weight="700" fill="#006E61" text-anchor="middle">4</text>
+<text x="707" y="820" font-size="26" font-weight="700" fill="#006E61" text-anchor="start">用全程 COS 数据生成组 13</text>
+<text x="652" y="861" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">14.0～17.0 mm，每 0.1 mm 一点。</text>
+<text x="652" y="895" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">去、回程分别插值后取平均，标记外推。</text>
+<text x="652" y="929" font-size="23" font-weight="400" fill="#405B70" text-anchor="start">校验 31 个码值，表无效时暂停。</text>
+<path d="M301 962v26m-8 -8l8 8 8 -8" fill="none" stroke="#6685A0" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M899 962v26m-8 -8l8 8 8 -8" fill="none" stroke="#6685A0" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="14" y="996" width="1172" height="94" rx="14" fill="#FFF6E9" stroke="#F0CC9F" stroke-width="2"/>
+<text x="600" y="1034" font-size="26" font-weight="700" fill="#934710" text-anchor="middle">组 10 磁栅行程覆盖检查　大电机 19 mm　中电机 15 mm　小电机 12 mm</text>
+<text x="600" y="1071" font-size="23" font-weight="400" fill="#934710" text-anchor="middle">设定行程不足则跳过。任一程覆盖不足只警告。G 表示仅经组 10 修正的位置。</text>
+<path d="M600 1092v25m-8 -8l8 8 8 -8" fill="none" stroke="#122F4A" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="14" y="1125" width="1172" height="134" rx="16" fill="#122F4A" stroke="none" stroke-width="2"/>
+<text x="600" y="1169" font-size="31" font-weight="700" fill="white" text-anchor="middle">实验 1 后　下发、回读并核对</text>
+<text x="600" y="1209" font-size="24" font-weight="400" fill="#F7FCFF" text-anchor="middle">大、小电机核对组 10。中电机先查组 13 支持情况，再依次核对组 10 和组 13。</text>
+<text x="600" y="1242" font-size="23" font-weight="400" fill="#C7DFF4" text-anchor="middle">回读不一致则暂停。报告记录组 10 实际下发范围、点数及 CRC32。</text>
+<path d="M600 1260v29m-8 -8l8 8 8 -8" fill="none" stroke="#006E61" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="14" y="1297" width="1172" height="198" rx="16" fill="#F1FBF8" stroke="#ADDCCC" stroke-width="2"/>
+<text x="600" y="1342" font-size="29" font-weight="700" fill="#006E61" text-anchor="middle">三种电机　自动全行程复测</text>
+<text x="600" y="1384" font-size="23" font-weight="400" fill="#183754" text-anchor="middle">回读一致后核对固件、连接、零点、运行许可和输出状态。通过后自动往返一次，无需确认。</text>
+<text x="600" y="1422" font-size="23" font-weight="400" fill="#183754" text-anchor="middle">同帧对比补偿前后位置误差，分别以同步磁栅为准。中电机支持扩展遥测时另列仅组 10 结果。</text>
+<text x="600" y="1467" font-size="25" font-weight="700" fill="#006E61" text-anchor="middle">复测通过并保存后，自动进入实验 2。校验失败或复测中断则暂停。</text>
+</g>
+</svg>

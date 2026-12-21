@@ -1,5 +1,6 @@
 """CAN telemetry layouts used by this project's Hall correction bench.
 
+HLP1/HLP2: same-frame raw, Group 10 and blended positions at 32/36/44, ADC at 48/50.
 TLM2/TLM3/TLM4: signed int32 phase currents at 24/28, raw Hall at 44/46.
 TLM4: float board A/count at 56, replacing the old Id field.
 Legacy 24B contains no Hall ADC. Never infer a layout from ADC magnitude.
@@ -33,9 +34,9 @@ def decode_telemetry(data, *, allow_missing_passive_current=False):
     data = bytes(data)
     size = len(data)
     if size not in (24, 32, 64):
-        raise ValueError(f"不支持的遥测长度 {size}B；需要 24B、历史 32B 或带 TLM2/TLM3/TLM4 标识的 64B")
-    if size == 64 and data[60:64] not in (b"TLM2", b"TLM3", b"TLM4"):
-        raise ValueError("未知 64B 遥测：缺少字节 60～63 的 TLM2/TLM3/TLM4 标识，拒绝猜测霍尔偏移")
+        raise ValueError(f"不支持的遥测长度 {size}B；需要 24B、历史 32B 或带 TLM2/TLM3/TLM4 或 HLP1/HLP2 标识的 64B")
+    if size == 64 and data[60:64] not in (b"TLM2", b"TLM3", b"TLM4", b"HLP1", b"HLP2"):
+        raise ValueError("未知 64B 遥测：缺少字节 60～63 的 TLM2/TLM3/TLM4 或 HLP1/HLP2 标识，拒绝猜测霍尔偏移")
     fmt = data[60:64].decode("ascii") if size == 64 else f"legacy{size}"
     theta, position, iq, iq_ref, position_ref = struct.unpack_from("<5f", data)
     grav, temp = struct.unpack_from("<hh", data, 20)
@@ -44,7 +45,7 @@ def decode_telemetry(data, *, allow_missing_passive_current=False):
     is_state = fmt == "legacy32" and data[:3] == bytes(3) and data[3] in (0, 1, 2, 3, 4)
     current_complete = math.isfinite(iq) and math.isfinite(iq_ref)
     if (not all(math.isfinite(v) for v in (theta, position, position_ref)) or
-            (not current_complete and not (allow_missing_passive_current and fmt == 'TLM3'))):
+            (not current_complete and not (allow_missing_passive_current and fmt in ('TLM3', 'HLP1', 'HLP2')))):
         raise ValueError("遥测包含非有限的位置、电流或电角度，拒绝采集")
     result = dict(telemetry_format=fmt, payload_len=size, elec_angle=theta,
                   theta_valid=not is_state, pos_act=position, iq_meas=iq,
@@ -59,6 +60,16 @@ def decode_telemetry(data, *, allow_missing_passive_current=False):
         result.update(hall_raw_position_mm=position_ref, pos_ref=0., grav_iq=0.)
     if size == 32:
         result["hall_sin_raw"], result["hall_cos_raw"], result["ia_counts"], result["ib_counts"] = struct.unpack_from("<HHhh", data, 24)
+    elif fmt in ("HLP1", "HLP2"):
+        ia, ib, raw, legacy, cos, blended, sin_adc, cos_adc, zero = struct.unpack_from("<ii4fHHf", data, 24)
+        if not all(math.isfinite(v) for v in (raw, legacy, blended, zero)):
+            raise ValueError("HLP 原始霍尔、仅组 10、融合位置或零点不是有限数")
+        # HLP2 uses the high SIN nibble for homing state. COS-only and the
+        # last PID sample can be unavailable during a passive measurement.
+        result.update(ia_counts=ia, ib_counts=ib, hall_angle_rad=theta, hall_zero_angle_rad=zero,
+                      hall_sin_raw=sin_adc & 0xfff if fmt == "HLP2" else sin_adc, hall_cos_raw=cos_adc,
+                      hall_raw_position_mm=raw, hall_group10_mm=legacy, hall_blended_mm=blended,
+                      hall_cos_position_mm=cos if math.isfinite(cos) else None)
     elif size == 64:
         values = struct.unpack_from("<iifffHH", data, 24)
         for key, value in zip(("ia_counts", "ib_counts", "vq_out", "va_out", "vb_out", "hall_sin_raw", "hall_cos_raw"), values):

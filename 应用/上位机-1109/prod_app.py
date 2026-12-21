@@ -150,10 +150,14 @@ class ConfirmCheckbutton(tk.Frame):
     config = configure
 
 
-class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
+from prod_board_ui import BoardPositionPanel
+import prod_board_position as board
+
+
+class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
     def __init__(self, config=None, simulate=False, results=None):
         super().__init__()
-        self.title('生产测试上位机 1.3.1' + (' · 模拟模式' if simulate else ''))
+        self.title('生产测试上位机 1.3.2' + (' · 模拟模式' if simulate else ''))
         self.geometry('1360x900'); self.minsize(1100, 740)
         self.configure(bg=BG)
         self.config_data = copy.deepcopy(config or load_config()[0])
@@ -635,7 +639,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if task=='hall':
             notebook=ttk.Notebook(p);notebook.pack(fill='both',expand=True,pady=(2,4))
             force_page=ttk.Frame(notebook);hall_page=ttk.Frame(notebook);adc_page=ttk.Frame(notebook)
-            notebook.add(force_page,text='齿槽力与动摩擦力');notebook.add(hall_page,text='霍尔位置误差');notebook.add(adc_page,text='两路霍尔原始ADC')
+            notebook.add(hall_page,text='全行程位置误差');notebook.add(force_page,text='齿槽力与动摩擦力');notebook.add(adc_page,text='两路霍尔原始ADC')
             self.hall_values=tk.StringVar(value='Sin — counts   ·   Cos — counts（等待新鲜 CAN 遥测）')
             self._label(adc_page,textvariable=self.hall_values,font=(FONT,12))
             self._label(adc_page,'连续运动中按磁栅位置采点，Sin / Cos 为对应时刻单帧原始 ADC；两路均直接来自 CAN 报文。',style='Sub.TLabel')
@@ -643,14 +647,13 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             adc_chart.pack(fill='both',expand=True)
             adc_parameters=tk.StringVar(value='图1重要参数：等待霍尔位置标定结果')
             self._label(adc_page,textvariable=adc_parameters,wraplength=1000,font=(FONT,11))
-            self._label(hall_page,'起点重算板端零角。去程按 0.1 mm 霍尔位置制表，回程独立验证。',style='Sub.TLabel')
-            self._editable(ttk.Button(hall_page, text='将本工件位置补偿表写入板端', command=self.save_workpiece_lut)).pack(anchor='w')
+            self._build_position_controls(notebook,hall_page)
             self._label(force_page,'不同速度自动叠加；同色为同一速度，实线为齿槽力、虚线为摩擦力；红线为 0 N。速度箭头表示“设定→指令”。',style='Sub.TLabel')
             self._build_manual_force_alignment(force_page)
             force_chart=Chart(force_page,xlabel='位置 / mm',ylabel='力 / N',height=340,
                               include_zero=True,zero_color='#d62728',legend_wrap=True)
             force_chart.pack(fill='both',expand=True)
-            chart=Chart(hall_page,xlabel='位置 / mm',ylabel='误差 / mm',height=240)
+            chart=Chart(hall_page,xlabel='磁栅位置 / mm',ylabel='误差 / mm',height=240,include_zero=True,legend_wrap=True)
             chart.pack(fill='both',expand=True)
         else:
             self._label(p,textvariable=result,wraplength=1000,font=(FONT,12))
@@ -1089,6 +1092,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         try:
             task = self.sequence_restore_task
             if not self.session:raise ValueError('请先恢复工件记录，再点击对应实验的“继续”')
+            from prod_phase_resume import phase_origin_task
+            resume_origin = None if self.simulate else phase_origin_task(self.session, task)
+            task = resume_origin or task
             origin = self.session.origin_for(task) if task else self.session.data.get('origin')
             if not origin:raise ValueError('当前记录没有保存零点，请按原磁栅绝对位置重新定位、核对后设零')
             if not self.workpiece_ready.get():raise ValueError('请确认仍是原工件，装夹、行程未改变')
@@ -1134,6 +1140,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                         proof = pending
                 proof = proof or saved_datum
                 self.bench.position_datum = None
+                if resume_origin and not proof:
+                    raise ValueError('实验 2 续测缺少原板端零点凭据，已暂停')
                 if proof:
                     info = self.can.position_info()
                     rel_now = (absolute - reference) * sign
@@ -1141,6 +1149,10 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                             or proof['node'] != self.can.motor_id):
                         raise ValueError('记录零点的磁栅参考、方向或电机节点与当前不一致')
                     pending_rebase = not within_zero_tolerance(proof.get('adc_rebase_at_mm', 0.0))
+                    if resume_origin and (pending_rebase or info.get('from_flash') != 1
+                                          or info.get('datum') != proof['datum']
+                                          or info.get('zero_rad') != proof['zero_rad']):
+                        raise ValueError('实验 2 续测时组 7 零点与原记录不符，已暂停，未改写板端')
                     if pending_rebase:
                         # Keep the workpiece reference pending until Hall capture returns to it.
                         proof = dict(proof, zero_rad=info['zero_rad'], datum=info['datum'])
@@ -2131,8 +2143,11 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if not self.sequence_starting:
             return self.continue_experiment('phase_hall') if resume else self.remeasure_experiment('phase_hall')
         try:
-            if self.sequence.single_task != 'phase_hall' and not self._sequence_stage_params_ready('phase_hall'):
-                raise ValueError('当前工件霍尔位置表尚未通过板端组 10 回读核验')
+            if self.sequence.single_task != 'phase_hall':
+                if not self._sequence_stage_params_ready('phase_hall'):
+                    raise ValueError('当前工件霍尔位置表尚未通过板端回读核验')
+                if not self.simulate and not self.sequence_elec_flash[1].get('board_checked'):
+                    raise ValueError('当前工件尚未通过板端全行程复测，已暂停实验 2')
             self._sequence_require_start_firmware('phase_hall')
             if self.fault_latched:raise ValueError(self._stop_status_message())
             recipe = self.recipe()
@@ -2179,8 +2194,9 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             else:
                 self.session.set_origin(reference, axis)
                 folder = self.session.start('phase_hall', standalone=self.sequence.single_task == 'phase_hall')
-                self._sequence_measurement_started('phase_hall')
                 checkpoint = PhaseHallCheckpoint(folder,cfg,meta,context,self.simulate)
+                checkpoint.save()  # Persist the empty scan before clearing the handoff marker.
+                self._sequence_measurement_started('phase_hall')
             self.phase_rows = checkpoint.rows
             self.phase_last_draw_at = 0.0
             self.phase_meta = meta
@@ -2216,7 +2232,10 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             self._invalidate_alignment_for_other_operation()
             self.phase_job = job
             view = self.views['phase_hall']
-            view['status'].set(f'从位置{checkpoint.next_position}重新测量' if resume else '准备测量')
+            if resume and checkpoint.next_position > len(cfg['positions_mm']):
+                view['status'].set('全部位置已采完，正在核对关断并恢复结果')
+            else:
+                view['status'].set(f'从位置{checkpoint.next_position}继续测量' if resume else '准备测量')
             view['result'].set(f'保留 {len(self.phase_rows)} 个已完成位置测点；正在采集…')
             self._update_phase_progress()
             self.iq_caption.set('Iq · A')
@@ -2881,6 +2900,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if getattr(job, 'ui_finished', False):
             return
         job.ui_finished = True
+        if getattr(job,'board_check',None):
+            return self._finish_board_pass(job)
         self._stopwatch_stop(job.task)
         try:self.session.complete(job)
         except Exception as exc:
@@ -2957,54 +2978,6 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                     '请按提示检查板端零点、磁栅读数与采样覆盖。',
                     parent=self)
 
-    def save_workpiece_lut(self):
-        if self.busy or self.closing: return
-        try:
-            if self.simulate: raise ValueError('模拟模式只导出位置表')
-            recipe = self.recipe()
-            from prod_continue import same_origin_recipe
-            if not self.session or not same_origin_recipe(self.session.recipe_for('hall'), recipe):
-                raise ValueError('请先打开当前工件对应的霍尔标定记录')
-            record = self.session.data['measurements'].get('hall') or {}
-            folder = self.session.folder / record['folder']
-            payload = json.loads((folder/'结果.json').read_text(encoding='utf-8-sig'))
-            if (payload.get('simulated') or not payload.get('hall_quality_valid')
-                    or not payload.get('hall_fitted') or payload.get('recipe',{}).get('serial') != recipe['serial']
-                    or self.can.motor_id != recipe['motor_id'] or not self.workpiece_ready.get()):
-                raise ValueError('工件、节点或已验证的实测位置表不匹配')
-            if not self.bench.running: raise ValueError('请连接台架并停稳后写入')
-            client = self.can.client
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            self.notify(str(exc));return
-        def action():
-            from bench_stepper import wait_stopped
-            table = alignment_hall_table(payload, recipe, folder, simulated=False)
-            wait_stopped(self.bench.service)
-            if self.can.client is not client: raise ValueError('CAN 连接已改变')
-            if table.get('alignment_range'):
-                check_hall_normalization(self.can, payload)
-                zero = self.can.position_info()
-                if zero.get('from_flash') != 1 or zero.get('datum') != table['datum']:
-                    raise ValueError('板端零点与局部位置表不匹配')
-            actual = self.can.save_position_table(table)
-            if table.get('alignment_range'):
-                actual = dict(actual, alignment_range=table['alignment_range'], source_started=record.get('started'), simulated=False)
-            save_json(folder/'位置补偿表写板回读.json', dict(actual, node=recipe['motor_id'], serial=recipe['serial']))
-            return actual
-        def done(actual, error):
-            if error:
-                self.notify(error)
-                return
-            message = f"板端已保存并回读 {actual['count']} 个位置节点"
-            if actual.get('alignment_range'):
-                start, end = actual['alignment_range']['stroke_mm']
-                message += f'，有效行程 {start:g} 至 {end:g} mm'
-                from prod_stage_flash import save_observations
-                save_observations(self.session, {'hall': ('✓ 局部位置表 Flash 回读一致', message)})
-                self._sync_workpiece_flash()
-            self.notify(message)
-        self._background(action, done)
-
     def result_text(self,task,result):
         if task == 'hall' and hasattr(self, '_manual_force_generation'):
             result = self._hall_result_for_display(result)
@@ -3013,8 +2986,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             text += '\n'+force_alignment_caption(result['force'])
         elif task == 'hall' and result.get('force'):
             text += '\n当前显示按原始位置配对的齿槽力与摩擦力。'
-        if task == 'hall' and result.get('host_adc_path'):
-            text += '\n行程末端回折，已使用上位机 Sin/Cos 双通道位置表。'
+        if task=='hall' and board.applicable(result):
+            text=board.caption(result)
         if task=='hall' and result.get('position_lut'):
             table = result['position_lut']
             n_pts = len(table['offset_um'])
@@ -3159,11 +3132,17 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
         if task=='hall':
             from prod_calibration import reference_hall_result
             from prod_position_lut import hall_error_plot_data
-            from prod_report import _hall_segmented_curves
+            from prod_report import _hall_segmented_curves, _board_position_curves
             result=self._hall_result_for_display(result)
             result=reference_hall_result(result)
             ylabel='误差 / mm'
-            s, _ = hall_error_plot_data(result)
+            using_board=board.applicable(result)
+            if using_board:
+                s, _, measured=board.presentation(result)
+                self._show_board(result)
+            else:
+                measured=False
+                s, _ = hall_error_plot_data(result)
             fitted=s.get('fit_mask',[True]*len(s.get('direction',[])))
             recipe = self.session.recipe_for(task) if getattr(self, 'session', None) else None
             speed = hall_result_speed(result, recipe)
@@ -3172,15 +3151,22 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                 ('outbound', '去程', '#d97706', '#1d4ed8'),
                 ('return', '回程', '#e11d48', '#0f766e'),
             ):
+                if measured and 'group10_mm' in s:
+                    curves = _board_position_curves(s, d)
+                    for name, color, xs, errors in (curves if self.show_raw.get() else curves[1:]):
+                        series.append(dict(name=label+name, color=color, dash=(6, 3) if d == 'return' else None,
+                                           radius=0, preserve_order=True, points=list(zip(xs, errors))))
+                    continue
                 xs, before_err, after_err = _hall_segmented_curves(s, d, fitted)
-                series.append(dict(
-                    name=label + '修正前', color=before_color, dash=(6, 3), radius=0, preserve_order=True,
-                    points=list(zip(xs, before_err)),
-                ))
-                series.append(dict(
-                    name=label + corrected_label, color=after_color, dash=None, radius=0, preserve_order=True,
-                    points=list(zip(xs, after_err)),
-                ))
+                if not measured or self.show_raw.get():
+                    raw_label = '补偿前·原始霍尔' if measured else ('原始' if using_board else '修正前')
+                    series.append(dict(name=label + raw_label,
+                        color=before_color, dash=(6,3), radius=0, preserve_order=True,points=list(zip(xs,before_err))))
+                if measured or not using_board:
+                    series.append(dict(name=label+('补偿后·板端反馈' if measured else corrected_label),
+                        color=after_color, dash=None,radius=0,preserve_order=True,points=list(zip(xs,after_err))))
+            if using_board:
+                xlabel='磁栅位置 / mm'
         elif task=='force':
             from prod_force_alignment import display_force_segments
             from prod_force_speed_comparison import chart_pair_points
@@ -3209,7 +3195,7 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
                                    style='scatter'))
             xlabel='位置 / mm'; ylabel='推力系数 Kt / N/A'
         chart.set_series(series,xlabel=xlabel,ylabel=ylabel,
-                         title='八位置推力系数曲线' if task=='thrust' else ('霍尔位置误差' if task=='hall' else None))
+                         title='八位置推力系数曲线' if task=='thrust' else ((('三路对比' if 'group10_mm' in s else '板端实测')+' · 全行程反馈误差' if measured else ('制表时原始位置误差' if using_board else '霍尔位置误差')) if task=='hall' else None))
         if task=='thrust':
             self.draw_thrust_force_chart(result.get('positions', []))
         if task=='hall':
@@ -3265,6 +3251,8 @@ class ProductionApp(SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForc
             return '—'
 
     def clear_charts(self,view):
+        if view is self.views.get('hall'):
+            self._clear_board()
         chart=view['chart']
         if 'vector_table' in view:
             from prod_vector_view import configure_angle_view

@@ -153,12 +153,14 @@ class CanRecoveryTests(unittest.TestCase):
     def test_clear_alarm_resets_drive_only_for_an_active_alarm_and_rechecks_protection(self):
         from bench_stepper import MotionBench
 
-        service = Mock(guard=None, protection_error='', _jog_mode=False)
+        service = Mock(guard=None, protection_error='', _jog_mode=False,
+                       stop_lock=threading.Lock(), motion_inhibit=threading.Event())
         clear = SimpleNamespace(alarm=0)
         alarm = SimpleNamespace(alarm=4)
         with patch('bench_stepper.wait_stopped', return_value=clear):
             self.assertIs(MotionBench.clear_alarm(service), clear)
             service.call.assert_not_called()
+            self.assertTrue(service.motion_inhibit.is_set())
         with patch('bench_stepper.wait_stopped', side_effect=[alarm, clear]):
             self.assertIs(MotionBench.clear_alarm(service), clear)
             service.call.assert_called_once()

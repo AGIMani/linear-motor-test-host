@@ -175,7 +175,7 @@ class PositionCalibrationLink:
 
     @contextmanager
     def _position_exchange(self):
-        """0x20E request/response session supporting 8B/12B/48B/64B frames."""
+        """0x20E request/response session supporting 8B/12B/16B/48B/64B frames."""
         from bench_hall_flash import ReplyBroker
         self.check()
         client, node, bus, stop = self.client, self.motor_id, self.bus, self.stop_event
@@ -191,9 +191,17 @@ class PositionCalibrationLink:
                 raise RuntimeError('0x20E 参数操作期间 CAN 连接或节点改变')
 
         def exchange(op, group, body=b'', match=None, *, token=0, b5=0, b6=0,
-                     expected_len=None, status_index=None, timeout=2.0):
+                     expected_len=None, status_index=None, timeout=2.0, b7=0, accepted=(0,)):
             check()
-            if group == 10 and op >= 0x10:
+            if group == 13:
+                if not 0 <= node <= 127:
+                    raise ValueError('组 13 节点 ID 超出 0～127')
+                exp_len = {0x10: 8, 0x11: 8, 0x12: 8, 0x13: 16, 0x14: 64}[op]
+                msg = struct.pack('<5BHB', node, 1, op, 13, token, b5, b7) + bytes(body)
+                if len(msg) != {0x11:64, 0x12:12}.get(op, 8):
+                    raise ValueError('组 13 请求长度无效')
+                header, stat_idx = bytes((node, 2, op, 13, token)), 7
+            elif group == 10 and op >= 0x10:
                 msg = bytes((node, 1, op, group, token & 0xFF, b5 & 0xFF, b6 & 0xFF, 0)) + bytes(body)
                 exp_len = expected_len or {0x10: 8, 0x11: 8, 0x12: 8, 0x13: 12, 0x14: 64}[op]
                 stat_idx = 7 if status_index is None else status_index
@@ -214,7 +222,11 @@ class PositionCalibrationLink:
             except TimeoutError as exc:
                 raise TimeoutError(f'0x20E 组 {group} 操作 0x{op:02X} 应答超时，请核对配套测试固件与 CAN 连接') from exc
             check()
-            if reply[stat_idx]:
+            if reply[stat_idx] not in accepted:
+                if group == 13:
+                    reason = {1:'请求或码值无效', 2:'Flash 保存失败', 3:'节点 ID 无效',
+                              4:'分段未收齐', 5:'CRC32 错误', 7:'无有效表'}.get(reply[7], '未知状态')
+                    raise RuntimeError(f'组 13 操作 0x{op:02X} 失败（{reply[7]}）{reason}')
                 raise RuntimeError(f'0x20E 组 {group} 操作 0x{op:02X} 返回状态码 {reply[stat_idx]}')
             return bytes(reply)
 
@@ -381,7 +393,7 @@ class PositionCalibrationLink:
         with self._position_exchange() as exchange:
             zero_info = self._read_zero_info(exchange)
             lut = self._read_position_table_in_session(exchange)
-            lut.update(zero_rad=zero_info['zero_rad'], datum=zero_info['datum'])
+            lut.update(zero_rad=zero_info['zero_rad'], datum=zero_info['datum'], from_flash=zero_info['from_flash'])
             return lut
 
     def save_position_table(self, table, *, verify_zero=True):
@@ -417,7 +429,7 @@ class PositionCalibrationLink:
 
             try:
                 r_save = exchange(0x12, 10, struct.pack('<I', crc32), token=token, b5=0, b6=0)
-                if r_save[5] != count:
+                if r_save[5] != count or r_save[6] != 0:
                     raise ValueError('组 10 保存应答已收点数不匹配')
             except TimeoutError:
                 pass  # Reconcile via full Flash readback below.
@@ -559,6 +571,13 @@ class PositionCalibrationLink:
     @staticmethod
     def _elec_lut_info(exchange):
         reply = exchange(0, 11)
+        # 0x0B v2 is a scalar position offset, not the legacy angle table.
+        # Its count byte (1) must never be interpreted as an enable flag.
+        if reply[7] == 2:
+            offset, = struct.unpack_from('<f', reply, 8)
+            if reply[5] != 1 or reply[6] not in (0, 1) or not math.isfinite(offset) or any(reply[12:]):
+                raise ValueError('组 11 零点偏置应答格式异常')
+            return dict(kind='position_offset', position_offset_mm=offset, offset_from_flash=bool(reply[6]))
         if reply[7] != 1:
             raise ValueError('电角度查表协议版本不匹配')
         crc, datum, first, count = struct.unpack_from('<IIhH', reply, 8)
@@ -577,6 +596,8 @@ class PositionCalibrationLink:
         req = 1 if enable else 0
         body = bytes((req,)).ljust(40, b'\0')
         with self._position_exchange() as exchange:
+            if self._elec_lut_info(exchange).get('kind') == 'position_offset':
+                raise ValueError('当前组 11 为零点偏置，不支持切换旧版电角度残差表')
             reply = exchange(3, 11, body)
             if reply[7] != 1 or bool(reply[5]) != bool(req):
                 raise ValueError('电角度查表 RAM 开关切换回读不一致')
@@ -606,6 +627,8 @@ class PositionCalibrationLink:
                     and r['enabled'] and (ram_only or r['from_flash'])
                 )
             initial = self._elec_lut_info(exchange)
+            if initial.get('kind') == 'position_offset':
+                raise ValueError('当前组 11 为零点偏置，不支持写入旧版电角度残差表')
             if verified(initial):
                 return initial
             def header(op, index, count, extra=b''):
@@ -626,7 +649,27 @@ class PositionCalibrationLink:
                 raise ValueError('电角度查表提交后的板端 CRC、节点数或使能状态不符')
             return actual
 
-    def read_all_flash_verification(self):
+    def check_cos_support(self):
+        from prod_cos_lut import query
+        with self._position_exchange() as exchange:
+            info = query(exchange, self._next_lut_token())
+            if info['motor'] != 1:
+                raise ValueError('组 13 查询返回的电机型号与中电机不符')
+            return info
+
+    def read_cos_table(self):
+        from prod_cos_lut import read_table
+        with self._position_exchange() as exchange:
+            return read_table(exchange, self._next_lut_token())
+
+    def ensure_cos_table(self, table, *, read_only=False):
+        from prod_cos_lut import ensure_table
+        if not read_only:
+            self._position_shutdown()
+        with self._position_exchange() as exchange:
+            return ensure_table(exchange, self._next_lut_token(), table, read_only=read_only)
+
+    def read_all_flash_verification(self, *, include_cos=False):
         """Query Groups 6, 7, 10, 2..5, 9 from live device Flash for explicit verification display."""
         with self._position_exchange() as exchange:
             hall_vals, hall_src = self._read_float_group(exchange, 6, 4)
@@ -639,10 +682,14 @@ class PositionCalibrationLink:
                 comp[g] = list(vals)
                 comp_src = comp_src and int(src == 1)
             kb_vals, kb_src = self._read_float_group(exchange, 9, 2)
+            cos = None
+            if include_cos:
+                from prod_cos_lut import read_table
+                cos = read_table(exchange, self._next_lut_token())
             slope_a = _fit_origin_slope(comp[2], comp[3])
             slope_b = _fit_origin_slope(comp[4], comp[5])
             return dict(
-                node=self.motor_id,
+                node=self.motor_id, cos_group13=cos,
                 timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
                 hall_group6=dict(values=list(hall_vals), from_flash=int(hall_src)),
                 zero_group7=dict(zero_rad=zero_info['zero_rad'], from_flash=int(zero_info['from_flash']), datum=zero_info['datum']),

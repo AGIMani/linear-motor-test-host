@@ -5,6 +5,7 @@ import csv
 import math
 import os
 import statistics
+import struct
 from pathlib import Path
 
 SCHEMA = 'fixed_period_negative_force_v1'
@@ -12,9 +13,26 @@ KB_B_SWEEP_SCHEMA = 'kb_b_sweep_v1'
 KB_SWEEP_SCHEMA = 'foc_iq_kb_sweep_v1'
 VECTOR_SCHEMAS = (KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, SCHEMA, 'force_peak_vector_v1')
 PERIOD_MM = {'large': 13.2, 'medium': 14., 'small': 12.4}
+FIXED_K_REFERENCE = 'fixed_period'
 COARSE = tuple(range(0, 360, 30))
 TRIALS = '定点扫角明细.csv'
 FIGURE = '电角度标定_补偿后位置'
+
+
+def fixed_period_k(period_mm, *, float32=False):
+    """K in rad/mm. Only round to float32 for board values and their readback."""
+    k = math.tau / period_mm
+    return struct.unpack('<f', struct.pack('<f', k))[0] if float32 else k
+
+
+def require_fixed_period_k(result):
+    """Do not pair an offset measured at a different K with a new Group 9 slope."""
+    recipe = result.get('recipe')
+    profile = recipe.get('profile') if isinstance(recipe, dict) else None
+    if not isinstance(profile, str) or profile not in PERIOD_MM:
+        raise ValueError('电角度标定记录缺少有效的电机规格，无法核对固定电周期。')
+    if result.get('best_k_board') != fixed_period_k(PERIOD_MM[profile], float32=True):
+        raise ValueError('保存的 K 与该机型按 2π/P 计算的值不一致，请重新测量实验 3，再进行实验 4。')
 
 
 def difference(deg):

@@ -99,6 +99,35 @@ class SequencePowerConsentTests(unittest.TestCase):
             time.sleep(.005)
         self.fail('simulation did not complete: ' + app.sequence_status.get())
 
+    def test_cos_tab_and_readback_only_exist_for_medium_even_on_shared_node(self):
+        from prod_recipes import PROFILES
+        app = self.app
+        for profile, node in [('medium', 2), ('small', 2), ('large', 3), ('medium', 5)]:
+            with self.subTest(profile=profile, node=node):
+                app.profile.set(PROFILES[profile]['label'])
+                app.motor.set(str(node))
+                self.cancel_timers()
+                medium = profile == 'medium'
+                handoff = app.sequence_checks['hall'][3][0].cget('text')
+                self.assertIn('实验 1 后', handoff)
+                self.assertIn('组 10', handoff)
+                self.assertEqual('13' in handoff, medium)
+                self.assertNotIn('回读', app.sequence_checks['phase_hall'][2][0].cget('text'))
+                tabs = app.position_tabs
+                self.assertEqual(str(app.cos_page) in tabs.tabs(), medium)
+                self.assertEqual(bool(app.cos_flash_section.winfo_manager()), medium)
+                self.assertIn('/6' if medium else '/5', app.flash_verify_summary.get())
+                self.assertEqual(len(app.cos_grid.get_children()), 0)
+                if medium:
+                    tabs.select(app.cos_page)
+                    app._show_cos(dict(values=list(range(1800,1831)),crc32=0,warnings=[]),{})
+                    self.assertEqual(len(app.cos_grid.get_children()), 31)
+                    app._set_flash_verify('cos','done','已核对')
+                else:
+                    self.assertEqual(tabs.select(),str(app.position_page))
+                    self.assertNotIn('cos',app.flash_verify_state)
+                    self.assertTrue(any('两路霍尔原始ADC' in tabs.tab(t,'text') for t in tabs.tabs()))
+
     def test_inspecting_experiment_cards_never_grants_a_run_permit(self):
         app=self.app
         for task in ORDER:

@@ -5,6 +5,7 @@ from html import escape
 import json
 import math
 from pathlib import Path
+from statistics import mean
 from typing import NamedTuple
 
 from prod_analysis import STATUS_PAIRED
@@ -14,20 +15,22 @@ from prod_recipes import PROFILES
 
 class ForceLimits(NamedTuple):
     friction_end_mm: float
-    friction_peak_N: float
-    friction_mean_N: float
+    friction_peak_a_N: float
+    friction_mean_a_N: float
+    friction_peak_b_N: float
+    friction_mean_b_N: float
     cogging_end_mm: float
     cogging_limit_N: float
+    friction_start_mm: float = 0.
+    cogging_start_mm: float = 1.
 
 
-START_MM = 1.0
-MAX_EXCEED_PERCENT = 10
 REPORT_ANCHOR = 'experiment-1-force-acceptance'
 LIMITS = {
-    'F1/F1L': ForceLimits(11, 3, 2, 9, 2),
-    'F2': ForceLimits(12.5, 3, 2.5, 12.5, 3),
-    'F3': ForceLimits(12.5, 5.5, 4, 12.5, 3.5),
-    'F4': ForceLimits(11.5, 3, 2.5, 9, 3),
+    # 摩擦力终点、A 类峰值和均值、B 类峰值和均值、齿槽力终点和限值。
+    'F1': ForceLimits(11,   2,   1.2, 3,   2,   9,    2),
+    'F2': ForceLimits(12.5, 2.5, 1.6, 3,   2.5, 12.5, 3),
+    'F3': ForceLimits(12.5, 5,   3.5, 5.5, 4,   12.5, 3.5),
 }
 
 
@@ -47,9 +50,7 @@ def _model(recipe):
     motor_id = _finite(recipe.get('motor_id'))
     if not isinstance(profile, str) or profile not in PROFILES or motor_id not in PROFILES[profile]['motor_ids']:
         return None
-    if profile == 'small':
-        return 'F4' if motor_id == 4 else 'F1/F1L'
-    return {'medium': 'F2', 'large': 'F3'}.get(profile)
+    return {'small': 'F1', 'medium': 'F2', 'large': 'F3'}.get(profile)
 
 
 def _combined(checks):
@@ -59,14 +60,35 @@ def _combined(checks):
     return True if checks and all(checks) else None
 
 
-def _window(pairs, zero, direction, upper, field):
+def _grade(value, a_limit, b_limit):
+    if value is None:
+        return None
+    if value <= a_limit:
+        return 'A'
+    return 'B' if value <= b_limit else '不合格'
+
+
+def _worst_grade(grades):
+    if '不合格' in grades:
+        return '不合格'
+    if not grades or None in grades:
+        return None
+    return 'B' if 'B' in grades else 'A'
+
+
+def _passed(grade):
+    # 保留原有的布尔判定接口，B 类须在报告中明确标为缺陷品。
+    return None if grade is None else grade != '不合格'
+
+
+def _window(pairs, zero, direction, lower, upper, field):
     values = []
     grid_points = 0
     for pair in pairs:
         if not isinstance(pair, dict):
             continue
         position = _finite(pair.get('target_stroke_mm'))
-        if position is None or not START_MM <= (position - zero) * direction <= upper:
+        if position is None or not lower <= (position - zero) * direction <= upper:
             continue
         grid_points += 1
         value = _finite(pair.get(field))
@@ -86,41 +108,50 @@ def _assess_run(force, limits, zero, end, requested, actual):
         pairs = force.get('raw_pairs') or pairs
     direction = 1 if end > zero else -1
     travel = abs(end - zero)
-    friction, friction_grid = _window(pairs, zero, direction, limits.friction_end_mm, 'friction_force_N')
-    cogging, cogging_grid = _window(pairs, zero, direction, limits.cogging_end_mm, 'cogging_force_N')
+    friction, friction_grid = _window(pairs, zero, direction, limits.friction_start_mm,
+                                      limits.friction_end_mm, 'friction_force_N')
+    cogging, cogging_grid = _window(pairs, zero, direction, limits.cogging_start_mm,
+                                    limits.cogging_end_mm, 'cogging_force_N')
     magnitudes = [abs(value) for value in friction]
-    exceed = sum(value > limits.friction_peak_N for value in magnitudes)
-    mean = math.fsum(magnitudes) / len(magnitudes) if magnitudes else None
+    peak = max(magnitudes, default=None)
+    average = mean(magnitudes) if magnitudes else None
     high, low = max(cogging, default=None), min(cogging, default=None)
-    exceed_ok = mean_ok = high_ok = low_ok = None
-    if magnitudes and travel >= limits.friction_end_mm:
-        exceed_ok = exceed * 100 <= MAX_EXCEED_PERCENT * len(magnitudes)
-        mean_ok = mean <= limits.friction_mean_N
+    peak_grade = mean_grade = high_ok = low_ok = None
+    if travel >= limits.friction_end_mm:
+        peak_grade = _grade(peak, limits.friction_peak_a_N, limits.friction_peak_b_N)
+        mean_grade = _grade(average, limits.friction_mean_a_N, limits.friction_mean_b_N)
+    grade = _worst_grade([peak_grade, mean_grade])
     if cogging and travel >= limits.cogging_end_mm:
         high_ok = high <= limits.cogging_limit_N
         low_ok = low >= -limits.cogging_limit_N
 
-    fr = dict(valid_points=len(magnitudes), grid_points=friction_grid, peak_abs_N=max(magnitudes, default=None),
-              mean_abs_N=mean, exceed_count=exceed, exceed_ok=exceed_ok, mean_ok=mean_ok,
-              passed=_combined([exceed_ok, mean_ok]))
+    fr = dict(valid_points=len(magnitudes), grid_points=friction_grid, peak_abs_N=peak,
+              mean_abs_N=average, peak_grade=peak_grade, mean_grade=mean_grade,
+              grade=grade, passed=_passed(grade))
     cg = dict(valid_points=len(cogging), grid_points=cogging_grid, max_N=high, min_N=low,
               max_ok=high_ok, min_ok=low_ok, passed=_combined([high_ok, low_ok]))
+    passed = _combined([fr['passed'], cg['passed']])
+    overall = grade if passed else None
+    if passed is False:
+        overall = '不合格'
     return dict(requested_mm_s=_finite(requested), actual_mm_s=_finite(actual),
                 basis=basis if pairs else '本轮缺少力配对数据', friction=fr, cogging=cg,
-                passed=_combined([fr['passed'], cg['passed']]))
+                passed=passed, grade=overall)
 
 
 def experiment_force_assessment(recipe, result, current_folder, runs=()):
     model = _model(recipe)
-    assessment = dict(model=model, passed=None, runs=[])
+    assessment = dict(model=model, passed=None, grade=None, friction_grade=None, runs=[])
     if model is None:
         return dict(assessment, reason='本项采集时的电机规格与 Motor ID 无法匹配判定表。')
     zero, end = _finite(recipe.get('start_mm', 0)), _finite(recipe.get('end_mm'))
     if zero is None or end is None or zero == end:
         return dict(assessment, reason='本项采集记录缺少有效的起止坐标。')
     limits = LIMITS[model]
-    assessment.update(start_mm=START_MM, limits=limits._asdict(), max_exceed_percent=MAX_EXCEED_PERCENT,
-                      travel_mm=abs(end - zero))
+    if model == 'F1' and _finite(recipe.get('motor_id')) == 4:
+        # 小电机节点 4 的摩擦力也按 F1 判，齿槽力保留原来的 ±3 N。
+        limits = limits._replace(cogging_limit_N=3)
+    assessment.update(limits=limits._asdict(), travel_mm=abs(end - zero))
     sweep = result.get('speed_sweep')
     if sweep:
         # Comparison plots can include earlier acquisitions. Only this sweep owns these verdicts.
@@ -140,7 +171,9 @@ def experiment_force_assessment(recipe, result, current_folder, runs=()):
             speed = None
         assessment['runs'].append(_assess_run(force, limits, zero, end, speed,
                                               current.get('actual_mm_s') if current else None))
-    assessment['passed'] = _combined([r['passed'] for r in assessment['runs']])
+    assessment['grade'] = _worst_grade([r['grade'] for r in assessment['runs']])
+    assessment['passed'] = _passed(assessment['grade'])
+    assessment['friction_grade'] = _worst_grade([r['friction']['grade'] for r in assessment['runs']])
     if not assessment['runs']:
         assessment['reason'] = '本轮缺少速度档位记录。'
     return assessment
@@ -176,27 +209,31 @@ def saved_force_assessment(folder, recipe, result):
     return experiment_force_assessment(recipe, result, folder.name, runs)
 
 
-_STATUS = {True: ('pass', '合格'), False: ('fail', '不合格'), None: ('pending', '未判定')}
+_STATUS = {True: ('pass', '合格'), False: ('fail', '不合格'), None: ('pending', '未判定'),
+           'A': ('pass', 'A类（正常品）'), 'B': ('defect', 'B类（缺陷品）'), '不合格': ('fail', '不合格品')}
+VERDICT_STYLE = ('.fa-verdict{white-space:nowrap}.fa-pass{color:#176044}.fa-defect{color:#935300}'
+                 '.fa-fail{color:#a0262c}.fa-pending{color:#66532f}')
 
 
-def _badge(passed):
-    style, label = _STATUS[passed]
+def verdict_badge(verdict):
+    style, label = _STATUS[verdict]
     return f'<strong class="fa-verdict fa-{style}">{label}</strong>'
 
 
-def _newtons(value):
-    return '—' if value is None else f'{value:.3f} N'
+def format_newtons(value):
+    return '—' if value is None else f'{value:.4f} N'
 
 
-def _rows(name, stats, end, start, checks):
+def _rows(name, stats, start, end, checks):
     interval = f'{start:g}～{end:g} mm'
     count = f"{stats['valid_points']} / {stats['grid_points']} 点有效"
-    cells = (f'<th scope="rowgroup" rowspan="2">{name}<br>{_badge(stats["passed"])}</th>'
+    verdict = stats.get('grade', stats['passed'])
+    cells = (f'<th scope="rowgroup" rowspan="2">{name}<br>{verdict_badge(verdict)}</th>'
              f'<td rowspan="2">{interval}<small>{count}</small></td>')
     rows = []
-    for metric, value, rule, passed in checks:
-        rows.append(f'<tr>{cells}<th scope="row">{metric}</th><td>{value}</td>'
-                    f'<td>{rule}</td><td>{_badge(passed)}</td></tr>')
+    for metric, value, rule, verdict in checks:
+        rows.append(f'<tr>{cells}<th scope="row">{metric}</th><td>{format_newtons(value)}</td>'
+                    f'<td>{rule}</td><td>{verdict_badge(verdict)}</td></tr>')
         cells = ''
     return '<tbody>' + ''.join(rows) + '</tbody>'
 
@@ -208,38 +245,40 @@ def force_acceptance_html(assessment):
              '.force-acceptance h3{margin:12px 0 6px}.force-acceptance h4{margin:16px 0 5px}'
              '.force-acceptance table{font-size:14px;font-variant-numeric:tabular-nums}'
              '.force-acceptance thead{background:#f1f5f7}.force-acceptance small{display:block;color:#44596b}'
-             '.fa-scroll{overflow-x:auto}.fa-verdict{white-space:nowrap}.fa-pass{color:#176044}'
-             '.fa-fail{color:#a0262c}.fa-pending{color:#66532f}</style>',
-             f'<h3>实验 1 齿槽力与摩擦力判定 · {model} · {_badge(assessment["passed"])}</h3>']
+             '.fa-scroll{overflow-x:auto}' + VERDICT_STYLE + '</style>',
+             f'<h3>实验 1 齿槽力与摩擦力判定 · {model} · {verdict_badge(assessment["grade"])}</h3>']
     if assessment.get('reason'):
         parts.append('<p>' + escape(assessment['reason']) + '</p></div>')
         return ''.join(parts)
-    start, limits = assessment['start_mm'], assessment['limits']
-    pct = assessment['max_exceed_percent']
-    parts.append('<p class="muted">取本轮实验的力配对数据。位置从工件零点沿设定行程方向计，取含端点区间内的有效配对点。'
-                 '摩擦力取幅值，齿槽力保留正负号。各项使用未舍入数值判定。</p>')
+    limits = assessment['limits']
+    parts.append('<p>对每个配对点的摩擦力取绝对值，再计算峰值和平均值，按两项中较差的等级判定。'
+                 '任一点超过 B 类峰值上限，或平均值超过 B 类上限，即为不合格品。</p>'
+                 '<p class="muted">从工件零点沿设定行程方向取区间内的有效配对点，含两端。'
+                 '齿槽力保留正负号。各项使用未舍入数值判定。</p>')
     if len(assessment['runs']) > 1:
-        parts.append('<p>各速度档分别判定，本轮所有档位均达标时汇总结论为合格。</p>')
+        parts.append(f'<p>各速度档分别判定，摩擦力按最差档汇总为 {verdict_badge(assessment["friction_grade"])}。'
+                     '任一档缺测且未发现不合格时，汇总结论为未判定。</p>')
     for run in assessment['runs']:
         speed, actual = run['requested_mm_s'], run['actual_mm_s']
         label = f'设定 {speed:g} mm/s' if speed is not None else '本次往返'
         if actual is not None and actual != speed:
             label += f'（指令 {actual:g} mm/s）'
-        parts.append(f'<h4>{label} · {escape(run["basis"])} · {_badge(run["passed"])}</h4>')
         fr, cg = run['friction'], run['cogging']
-        n = fr['valid_points']
-        exceed = (f'<small>超限 {fr["exceed_count"]}/{n} 点（{100 * fr["exceed_count"] / n:.2f}%）</small>'
-                  if n else '')
-        f_rows = [('峰值幅值与超限占比', _newtons(fr['peak_abs_N']) + exceed,
-                   f'幅值 &gt; {limits["friction_peak_N"]:g} N 的点<br>占比 ≤ {pct:g}%', fr['exceed_ok']),
-                  ('平均幅值', _newtons(fr['mean_abs_N']), f'≤ {limits["friction_mean_N"]:g} N', fr['mean_ok'])]
-        c_rows = [('正峰（最大值）', _newtons(cg['max_N']), f'≤ {limits["cogging_limit_N"]:g} N', cg['max_ok']),
-                  ('负峰（最小值）', _newtons(cg['min_N']), f'≥ −{limits["cogging_limit_N"]:g} N', cg['min_ok'])]
+        parts.append(f'<h4>{label} · {escape(run["basis"])} · {verdict_badge(run["grade"])}</h4>')
+        f_rows = [('峰值', fr['peak_abs_N'],
+                   f'A类 ≤ {limits["friction_peak_a_N"]:g} N<br>B类 ≤ {limits["friction_peak_b_N"]:g} N',
+                   fr['peak_grade']),
+                  ('平均值', fr['mean_abs_N'],
+                   f'A类 ≤ {limits["friction_mean_a_N"]:g} N<br>B类 ≤ {limits["friction_mean_b_N"]:g} N',
+                   fr['mean_grade'])]
+        c_rows = [('正峰（最大值）', cg['max_N'], f'≤ {limits["cogging_limit_N"]:g} N', cg['max_ok']),
+                  ('负峰（最小值）', cg['min_N'], f'≥ −{limits["cogging_limit_N"]:g} N', cg['min_ok'])]
         parts.extend(['<div class="fa-scroll"><table aria-label="实验1区间力学判定"><thead><tr>'
-                      '<th>项目</th><th>取值区间</th><th>指标</th><th>实测值</th><th>合格要求</th>'
+                      '<th>项目</th><th>取值区间</th><th>指标</th><th>实测值</th><th>判定标准</th>'
                       '<th>指标判定</th></tr></thead>',
-                      _rows('摩擦力', fr, limits['friction_end_mm'], start, f_rows),
-                      _rows('齿槽力', cg, limits['cogging_end_mm'], start, c_rows), '</table></div>'])
+                      _rows('摩擦力', fr, limits['friction_start_mm'], limits['friction_end_mm'], f_rows),
+                      _rows('齿槽力', cg, limits['cogging_start_mm'], limits['cogging_end_mm'], c_rows),
+                      '</table></div>'])
     if assessment['travel_mm'] < max(limits['friction_end_mm'], limits['cogging_end_mm']):
         parts.append(f'<p>本次设定行程为 {assessment["travel_mm"]:g} mm，超出该行程的取值区间标为未判定。</p>')
     parts.append('<p class="muted">判定仅用于报告。各项结论均允许继续实验或重新测量。</p></div>')

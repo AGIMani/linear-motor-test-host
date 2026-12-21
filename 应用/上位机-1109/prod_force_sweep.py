@@ -123,11 +123,11 @@ def run_sweep(job):
             raw = root/'原始数据'
             meta = read(raw/'config.json')
             if 'position_datum' in meta['config']:
-                from prod_position_lut import check_outbound_nodes
+                from prod_position_lut import check_outbound_nodes, recorded_prefix_uses_medians
                 settings = pass_recipe(job.recipe, REFERENCE)['settings']
                 repaired = check_outbound_nodes(raw, meta['config'], settings['passive_current_limit_counts'],
                                                 simulated=meta.get('simulated', False))
-                if repaired:
+                if repaired or recorded_prefix_uses_medians(saved.get('result') or {}):
                     # Resume may read a median-only table committed by an older application.
                     from prod_dynamic_sampling import read_analysis_force_rows
                     from prod_workflow import combined_result
@@ -213,8 +213,7 @@ def verify_exports(folder, result):
                 or not (capture/'force_points.csv').stat().st_size):
             raise ValueError('缺少本档往返采集记录：'+str(item['requested_mm_s'])+' mm/s')
     ref = read(pass_folder(root, REFERENCE)/PASS)['result']
-    if (ref.get('host_adc_path') != result.get('host_adc_path') or
-            ref.get('position_lut') != result.get('position_lut') or
+    if (ref.get('position_lut') != result.get('position_lut') or
             ref.get('firmware_coefficients') != result.get('firmware_coefficients')):
         raise ValueError('报告位置补偿与 1 mm/s 档原始拟合不一致')
     for relative in (RELATIVE_PNG, ROUNDTRIP_RELATIVE_PNG):

@@ -322,6 +322,50 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             self.assertEqual(lut_info['count'], 161)
             self.assertLess(lut_info['residual_max_deg'], 5.0)
 
+    def test_report_has_only_angle_sweep_even_for_an_archived_two_panel_png(self):
+        import base64
+        import re
+        from prod_report import _ReportAssets, _vector_section
+        from prod_kb_sweep import save_kb_sweep_plot
+        scan = [dict(b_deg=angle, forward_mean_N=-7., reverse_mean_N=-9., net_force_N=-8.)
+                for angle in (0., 2., 4.)]
+        curves = dict(forward=[[0., -4.], [-19., -8.]], reverse=[[-19., -9.], [0., -6.]])
+        result = dict(calibration_schema=KB_B_SWEEP_SCHEMA, best_b_deg=2., scan=scan,
+                      scan_config=dict(speed_mm_s=3.), best_curves=curves, recipe=dict(serial='angle-only'))
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)/'电角度标定'
+            folder.mkdir()
+            picture = folder/'B扫参曲线.png'
+            save_kb_sweep_plot(picture, scan, scan[1], curves, 3., 'angle-only')
+            expected = picture.read_bytes()
+            width, height = struct.unpack('>II', expected[16:24])
+            self.assertGreater(width, height*2)
+            picture.write_bytes(b'old combined picture')
+            (folder/'B扫参汇总.csv').write_text('b_deg,forward_mean_N,reverse_mean_N,net_force_N\n'
+                                              '0,-7,-9,-8\n2,-7,-9,-8\n4,-7,-9,-8\n', encoding='utf-8')
+            for rows in (scan, []):
+                html = _vector_section(_ReportAssets(root), folder.name, dict(result, scan=rows))
+                images = re.findall(r'(?:src|href)="data:image/png;base64,([^"]+)"', html)
+                self.assertEqual(len(images), 2)
+                self.assertEqual(base64.b64decode(images[0]), expected)
+                self.assertEqual(images[0], images[1])
+                models = re.findall(r'type="application/json">([^<]+)</script>',html)
+                self.assertEqual(len(models), 2)
+                for model in models:
+                    panel, = json.loads(model)['panels']
+                    self.assertEqual(panel['xlabel'], 'B (°)')
+                    self.assertIn('去回程平均净推力', model)
+                    self.assertIn('最佳 B = 2°', model)
+                self.assertNotIn('去回程净推力—位置曲线', html)
+                self.assertNotIn('最佳 B 去程净推力', html)
+                self.assertIn('最佳偏置角 B', html)
+                self.assertEqual(picture.read_bytes(), b'old combined picture')
+            (folder/'B扫参汇总.csv').unlink()
+            no_data = _vector_section(_ReportAssets(root), folder.name, dict(result, scan=[]))
+            self.assertNotIn('B扫参曲线.png', no_data)
+            self.assertNotIn('<img', no_data)
+            self.assertIn('最佳偏置角 B', no_data)
+
     def test_window_resume_and_historical_report(self):
         from prod_kb_sweep import CHECKPOINT_FILE
         from prod_report import _ReportAssets, _vector_section
@@ -347,11 +391,16 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             assets = _ReportAssets(root)
             html = _vector_section(assets, folder.name, result)
             self.assertEqual(result['scan_config']['b_reference'], 'candidate_deg')
+            self.assertEqual(result['scan_config']['k_reference'], 'fixed_period')
+            self.assertIn('K = 2π/P', html)
+            self.assertIn('板端位置比例 slope（仅供核对）', html)
+            self.assertNotIn('(2π/P)/slope', html)
             self.assertIn('B 由候选角度直接转为弧度', html)
             self.assertNotIn('磁栅零点处的板端位置', html)
             self.assertIn('等效推力系数', html)
             historical = dict(result, scan_config={'b_from_candidate_deg': True}, best_b_board=2.68143820763)
             old_html = _vector_section(assets, folder.name, historical)
+            self.assertIn('K = (2π/P)/slope', old_html)
             self.assertIn('B 由候选角度直接转为弧度', old_html)
             self.assertIn('2.68143820763', old_html)
             corrected = dict(result, scan_config={'b_reference': 'ruler_zero'}, best_b_deg=326.,
@@ -504,7 +553,9 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
         recipe = make_recipe(config, profile, node, 'REAL-KB-ROUNDTRIP', travel)
         a_per_count = float(config['thrust_test']['a_per_count'])
         true_b_deg = 330.0  # Physical phase at the ruler origin in the simulated motor.
-        board_slope = 1.00017086
+        board_slope = {'large': .98, 'medium': 1.01079559, 'small': 1.03}[profile]
+        nominal_k = math.tau / PERIOD_MM[profile]
+        expected_k = struct.unpack('<f', struct.pack('<f', nominal_k))[0]
         board_offset = 0.13857512
         clock = SimpleNamespace(now=1000.0)
         state = SimpleNamespace(
@@ -658,6 +709,7 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
                 state.attempts.append(b_deg)
                 wanted = math.remainder(math.radians(b_deg), math.tau)
                 expected_b = struct.unpack('<f', struct.pack('<f', wanted))[0]
+                self.assertEqual(state.ram_k, expected_k)
                 self.assertEqual(state.ram_b, expected_b)
                 runner = motion_self.runner
                 state.iq_ref_counts = runner.counts
@@ -754,7 +806,15 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             self.assertAlmostEqual(result['best_kt_N_per_A'], 5.4, delta=.1)
             self.assertAlmostEqual(result['board_mm_per_ruler_mm'], board_slope, places=4)
             self.assertAlmostEqual(result['board_at_ruler_zero_mm'], board_offset, places=6)
+            self.assertEqual(result['k_board_rad_per_mm'], nominal_k)
+            self.assertEqual(state.flash_k, expected_k)
+            self.assertEqual(result['kb_flash_receipt']['k_rad_per_mm'], expected_k)
+            stale = dict(result, best_k_board=nominal_k/board_slope)
+            ready, reason = result_ready('elec_alignment', stale, folder)
+            self.assertFalse(ready)
+            self.assertIn('重新测量实验 3', reason)
             for row in result['scan']:
+                self.assertEqual(row['k_board_rad_per_mm'], expected_k)
                 signed_rad = math.remainder(math.radians(row['b_deg']), math.tau)
                 self.assertEqual(row['b_board_rad'], struct.unpack('<f', struct.pack('<f', signed_rad))[0])
             self.assertEqual(result['best_b_board'], struct.unpack('<f', struct.pack('<f', math.radians(-34.)))[0])
@@ -880,11 +940,34 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
                     with self.assertRaises(DeviceError):
                         link.check(**opts)
 
+    def test_slope_corrected_or_mixed_k_checkpoint_cannot_resume(self):
+        from prod_kb_sweep import CHECKPOINT_FILE, LegacyBoardBCheckpoint, resume_sweep_options
+        cfg = dict(speed_mm_s=3., iq_A=1., period_mm=14., b_reference='candidate_deg')
+        old = dict(cfg, schema=KB_B_SWEEP_SCHEMA, simulated=False, k_board=math.tau/14./1.01,
+                   scan_rows=[dict(b_deg=0., b_board_rad=0., k_board_rad_per_mm=.444)])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            checkpoint = folder / CHECKPOINT_FILE
+            def check(data, error, message):
+                original = json.dumps(data)
+                checkpoint.write_text(original, encoding='utf8')
+                with self.assertRaisesRegex(error, message):
+                    run_kb_b_sweep(None, None, {}, cfg, folder, threading.Event(), resume=True)
+                self.assertEqual(checkpoint.read_text(encoding='utf8'), original)
+            check(old, LegacyBoardBCheckpoint, '固定电周期')
+            self.assertEqual(resume_sweep_options(folder), {})
+            tagged = dict(old, k_reference='fixed_period')
+            check(tagged, ValueError, '断点中的 K')
+            check(dict(tagged, k_board=math.tau/14.), ValueError, '已测角度的板端 K')
+
     def test_ruler_corrected_checkpoint_cannot_mix_with_direct_angles(self):
         from prod_kb_sweep import CHECKPOINT_FILE, LegacyBoardBCheckpoint, load_sweep_checkpoint, resume_sweep_options
-        cfg = dict(angles_deg=[326.], speed_mm_s=3., force_sign=-1, use_sim_lut=False, b_reference='candidate_deg')
-        old = dict(cfg, schema=KB_B_SWEEP_SCHEMA, simulated=False)
-        old.update(b_reference='ruler_zero', scan_rows=[dict(b_deg=326., b_board_rad=-0.659362256526947)])
+        cfg = dict(angles_deg=[326.], speed_mm_s=3., force_sign=-1, use_sim_lut=False, b_reference='candidate_deg',
+                   k_reference='fixed_period', period_mm=13.2)
+        old = dict(cfg, schema=KB_B_SWEEP_SCHEMA, simulated=False, k_board=math.tau/13.2)
+        k = struct.unpack('<f', struct.pack('<f', old['k_board']))[0]
+        old.update(b_reference='ruler_zero', scan_rows=[dict(b_deg=326., b_board_rad=-0.659362256526947,
+                                                          k_board_rad_per_mm=k)])
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             checkpoint = folder / CHECKPOINT_FILE
@@ -910,8 +993,8 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '1.*mm/s.*3 mm/s'):
                     run_kb_b_sweep(None, None, {}, cfg, folder, threading.Event(), resume=True)
                 self.assertEqual((folder/CHECKPOINT_FILE).read_text(encoding='utf8'), text)
-            current = dict(cfg, b_reference='candidate_deg')
-            (folder/CHECKPOINT_FILE).write_text(json.dumps(dict(cp, **current)), encoding='utf8')
+            current = dict(cfg, b_reference='candidate_deg', k_reference='fixed_period', period_mm=13.2)
+            (folder/CHECKPOINT_FILE).write_text(json.dumps(dict(cp, k_board=math.tau/13.2, **current)), encoding='utf8')
             self.assertIsNotNone(load_sweep_checkpoint(folder, current, simulated=False))
 
     def test_electrical_angle_page_opens_on_progress_and_uses_builtin_steps(self):
@@ -983,7 +1066,8 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             for options in (dict(coarse_step_deg=45., medium_step_deg=7.5, fine_step_deg=1.5),
                             dict(center_deg=184., half_span_deg=4., step_deg=2.)):
                 cfg = kb_sweep_config(recipe, config['bench'], **options)
-                checkpoint = dict(cfg, schema=KB_B_SWEEP_SCHEMA, simulated=True, scan_rows=[])
+                checkpoint = dict(cfg, schema=KB_B_SWEEP_SCHEMA, simulated=True, scan_rows=[],
+                                  k_board=math.tau/cfg['period_mm'])
                 (folder / CHECKPOINT_FILE).write_text(json.dumps(checkpoint), encoding='utf8')
                 restored = kb_sweep_config(recipe, config['bench'], **resume_sweep_options(folder))
                 self.assertEqual(load_sweep_checkpoint(folder, restored, simulated=True), checkpoint)
@@ -1065,7 +1149,7 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             self.assertFalse(ready2)
             self.assertIn('数据不足', msg2)
 
-    def test_folded_stroke_requires_two_measured_adc_channels(self):
+    def test_folded_stroke_can_fit_group10_without_host_adc_model(self):
         import csv
         from prod_position_lut import datum_for_zero, make_result
 
@@ -1111,8 +1195,11 @@ class KbSweepAndFlashFlowTests(unittest.TestCase):
             )
             settings = dict(passive_current_limit_counts=30.0)
             for size, node in (('中电机', 5), ('大电机', 3), ('小电机', 2)):
-                with self.subTest(size=size), self.assertRaisesRegex(ValueError, '回折.*缺少同步'):
-                    make_result(folder, metadata, dict(motor_size=size, motor_id=node), settings)
+                with self.subTest(size=size):
+                    result=make_result(folder, metadata, dict(motor_size=size, motor_id=node), settings)
+                    self.assertIn('alignment_range',result['position_lut'])
+                    self.assertNotIn('host_adc_path',result)
+                    self.assertEqual(len(result['series']['position_mm']),len(rows))
 
     def test_electrical_angle_stationary_window_uses_point_one_for_new_and_resumed_runs(self):
         from unittest.mock import Mock, patch

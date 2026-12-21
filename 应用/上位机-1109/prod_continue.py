@@ -337,7 +337,7 @@ def _thrust_resume(session, folder, recipe, simulated):
             raise ValueError('推力断点不是连续完整前缀')
 
 
-def prepare_continue(session, recipe, task, simulated, *, single=False):
+def prepare_continue(session, recipe, task, simulated, *, single=False, pending_phase=False):
     """Read a saved recovery intent; ``single`` skips only unrelated prerequisites.
 
     The caller must establish that single-node continuation was explicitly
@@ -352,6 +352,16 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
             raise ValueError('请先恢复当前工件的实验记录')
         return outcome
     _validate_record_owner(session, recipe, simulated)
+    if pending_phase:
+        # Only experiment 1 is from this run. Do not consume an earlier
+        # experiment 2 checkpoint or turn older experiments 3/4 green.
+        hall = session.data['measurements'].get('hall') or {}
+        if (task != 'phase_hall' or single or hall.get('state') != 'completed'
+                or _core(session.recipe_for('hall')) != identity):
+            raise ValueError('缺少本轮已完成的位置制表记录，无法继续实验 2')
+        _completed(session, 'hall', hall, session.recipe_for('hall'), simulated)
+        outcome['completed'].add('hall')
+        return outcome
     selected_recipe = session.recipe_for(task)
     if _core(selected_recipe) != identity:
         detail = '\n'.join(recipe_changes(selected_recipe, recipe)) or '本项记录的工件编号不一致'
@@ -370,7 +380,14 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
                 _completed(session, task, record, session.recipe_for(task), simulated)
                 outcome['completed'].add(task)
     else:
+        # When resuming a new one-click scan, older experiments 3/4 still on
+        # disk cannot be prerequisites or results of this unfinished scan.
+        phase = records.get('phase_hall') or {}
+        if task == 'phase_hall' and phase.get('hall_source') and phase.get('state') != 'completed':
+            outcome['fresh_following'] = True
         for name in AUTO_TASKS:
+            if outcome.get('fresh_following') and name not in ('hall', 'phase_hall'):
+                continue
             record = records.get(name)
             if record is None:
                 continue
@@ -435,11 +452,19 @@ def prepare_continue(session, recipe, task, simulated, *, single=False):
         elif task == 'thrust':
             _thrust_resume(session, folder, recipe, simulated)
         else:
+            if not single:
+                from prod_phase_resume import check_phase_source
+                check_phase_source(session)
+            if record['state'] in ('running', 'stopped') and not any(folder.iterdir()):
+                # Power failed after the category was created but before its first checkpoint.
+                return outcome
             checkpoint = _phase_checkpoint(folder, recipe, _origin(session, task), simulated)
             if not checkpoint.config.get('ccr_scan'):
-                raise ValueError('旧固定电流档记录不能继续为每500 CCR逐点扫描；原结果已保留，请点击“单独测量”重新测本项')
-            if checkpoint.next_position > len(checkpoint.config['positions_mm']):
-                raise ValueError('电流霍尔已完成全部位置，请核对结果记录')
+                raise ValueError('固定电流档与 PWM 逐点扫描不能混用断点，请核对原设置')
+            # A power cut after the last committed position may leave the
+            # export unfinished. The worker skips every committed position.
+            outcome['next_position'] = checkpoint.next_position
+            outcome['positions'] = len(checkpoint.config['positions_mm'])
     except (KeyError, TypeError, IndexError, json.JSONDecodeError) as exc:
         raise ValueError('实验断点格式损坏') from exc
     outcome['resume'] = True

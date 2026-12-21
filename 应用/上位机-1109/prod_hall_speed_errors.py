@@ -181,15 +181,12 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
             return []
         ref = references[0]
         model = _read_pass(ref['folder'], ref)
-        if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('host_adc_path') or result.get('firmware_coefficients'))):
+        if (not sweep and ref['folder'] == base and (result.get('position_lut') or result.get('firmware_coefficients'))):
             model = result
-        if model.get('position_lut') or model.get('host_adc_path'):
+        if model.get('position_lut'):
             from prod_position_lut import hall_error_plot_data, measured_pairs, position_series, series_for, valid_table
-            from prod_hall_adc_path import position_from_adc, valid_path
-            host = 'host_adc_path' in model
-            key = 'host_adc_path' if host else 'position_lut'
-            table = model[key]
-            if not (valid_path(table) if host else valid_table(table)) or (sweep and table != result.get(key)):
+            table = model['position_lut']
+            if not valid_table(table) or (sweep and table != result.get('position_lut')):
                 return []
             scope = (model.get('alignment_position_lut') or table).get('alignment_range')
             reference_series, _ = hall_error_plot_data(model)
@@ -207,20 +204,12 @@ def position_error_runs(hall_folder, result, comparison_runs=None):
                     if (_context(meta) != _context(reference_meta) or cfg.get('position_datum') != table['datum']
                             or struct.pack('<f', float(cfg['position_zero_rad'])) != struct.pack('<f', table['zero_rad'])):
                         raise ValueError('该档的板端零点或磁栅坐标不同')
-                    adc = [] if host else None
-                    pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False), adc=adc)
-                    if host and len(adc) != len(pairs):
-                        raise ValueError('该档缺少同步的双通道 ADC')
+                    pairs = measured_pairs(folder, cfg, limit, meta.get('simulated', False))
                     if scope:
                         lo, hi = sorted(scope['stroke_mm'])
                         keep = [i for i, p in enumerate(pairs) if lo <= p[2] <= hi]
                         pairs = [pairs[i] for i in keep]
-                        if host:
-                            adc = [adc[i] for i in keep]
-                    if host:
-                        series, metrics = position_series(pairs, position_from_adc(table, adc))
-                    else:
-                        series, metrics = series_for(pairs, model.get('full_position_lut') or table)
+                    series, metrics = series_for(pairs, model.get('full_position_lut') or table)
                     series.setdefault('fit_mask', [True]*len(pairs))
                     series.setdefault('joined', [i>0 and p[0]==pairs[i-1][0] and p[4]==pairs[i-1][4]+1 for i,p in enumerate(pairs)])
                     series, metrics = hall_error_plot_data(model, series=series, metrics=metrics)

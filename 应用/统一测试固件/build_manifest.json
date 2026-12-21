@@ -1,60 +1,60 @@
 {
   "kind": "unified",
-  "purpose": "1208 上位机内置统一测试固件",
-  "metadata_source": "随包镜像清单。版本字段、复位向量、长度和 SHA-256 均从提供的 BIN 文件读取或计算。",
-  "version": "1.0.128.31 / 1.1.128.31",
+  "purpose": "1218 上位机内置统一测试固件",
+  "metadata_source": "2026-12-18 提供的四个 BIN，支持独立组 13 和 HLP。与早期同号版本按 SHA-256 区分。版本、复位向量、长度与摘要取自下列镜像。",
+  "version": "1.0.128.32 / 1.1.128.32",
   "targets": [
     {
       "target": "LinearMotorTestA",
       "file": "LinearMotorA.bin",
       "slot": "A",
       "motor_size": "大/中电机",
-      "version": "1.0.128.31",
-      "bytes": 54104,
+      "version": "1.0.128.32",
+      "bytes": 54296,
       "slot_bytes": 55296,
-      "free_bytes": 1192,
+      "free_bytes": 1000,
       "load_address": "0x08005000",
       "reset_vector": "0x080052A5",
-      "sha256": "d4a5236051c8088ff2e8a89f9e2ee6689ab5942e62038573cb764a50211ea428"
+      "sha256": "2d935e3cdf54dedd750241aace549dc2256222411afeb1bdde323579ac11c6f0"
     },
     {
       "target": "LinearMotorTestB",
       "file": "LinearMotorB.bin",
       "slot": "B",
       "motor_size": "大/中电机",
-      "version": "1.0.128.31",
-      "bytes": 54104,
+      "version": "1.0.128.32",
+      "bytes": 54296,
       "slot_bytes": 55296,
-      "free_bytes": 1192,
+      "free_bytes": 1000,
       "load_address": "0x08012800",
       "reset_vector": "0x08012AA5",
-      "sha256": "470cb8a25c90f6dbd4b500d9ac7581cf4bff7aaf7ce1563a58667e3cbd5611f7"
+      "sha256": "15eb2fe30c88f6dfba2c4360e7491ba4ea29d1157f7da63e7fd8b5e04b278532"
     },
     {
       "target": "LinearMotorTestA_S",
       "file": "LinearMotorA_S.bin",
       "slot": "A",
       "motor_size": "小电机",
-      "version": "1.1.128.31",
-      "bytes": 53992,
+      "version": "1.1.128.32",
+      "bytes": 54216,
       "slot_bytes": 55296,
-      "free_bytes": 1304,
+      "free_bytes": 1080,
       "load_address": "0x08005000",
       "reset_vector": "0x080052A5",
-      "sha256": "bda6394a9b4b3521caaefe4c54e2c2494ceffbf8900e676e673a4f3b86fdf299"
+      "sha256": "760fc8baf23857adf6851b78c8bf36d561319d2ea62c83039c29d10a6b4de2d0"
     },
     {
       "target": "LinearMotorTestB_S",
       "file": "LinearMotorB_S.bin",
       "slot": "B",
       "motor_size": "小电机",
-      "version": "1.1.128.31",
-      "bytes": 53992,
+      "version": "1.1.128.32",
+      "bytes": 54216,
       "slot_bytes": 55296,
-      "free_bytes": 1304,
+      "free_bytes": 1080,
       "load_address": "0x08012800",
       "reset_vector": "0x08012AA5",
-      "sha256": "1f768b1621410da7eb0ee5014dc0fe2191d15eea0fd61688eb9825a22f4a4b02"
+      "sha256": "ca85cd9aa2297d63c6535a251684adc7baab4830fac125bc1643281b80a59c89"
     }
   ]
 }

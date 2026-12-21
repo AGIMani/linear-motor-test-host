@@ -130,6 +130,68 @@ class PositionTableTests(unittest.TestCase):
                             self.assertEqual(old['position_lut']['count'], round(hall_end*10)+1)
                             self.assertNotIn('lut_requested_points', old)
 
+    def test_group10_extends_to_both_raw_legs_within_firmware_capacity(self):
+        from prod_board_position import caption
+        from prod_position_lut import recorded_review_options
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            for size, stroke, out, back, expected in (
+                    ('大电机', -21., -21.84, -21.917, 220), ('大电机', 21., 21.9, 21.9, 220),
+                    ('小电机', -12., -12.5, -12.61, 128), ('小电机', 12., 12.36, 12.2, 125),
+                    ('小电机', 12., 11.8, 11.8, 121), ('中电机', -17., -17.6, -17.8, 171)):
+                with self.subTest(size=size, stroke=stroke, out=out, back=back):
+                    rows = []
+                    for leg, end, indices in [('outbound', out, range(1001)), ('return', back, range(1000, -1, -1))]:
+                        for i in indices:
+                            rows.append(dict(direction=leg, raw_mm=end*(i/1000), truth_mm=stroke*(i/1000),
+                                             t=len(rows)*.01, seq=len(rows)+1))
+                    write_rows(folder/'position_lut_samples.csv', rows)
+                    cfg = dict(start_mm=0., end_mm=stroke, motor_size=size,
+                               position_datum=TAG+1, position_zero_rad=0.)
+                    args = folder, dict(config=cfg, simulated=True), dict(motor_size=size), dict(passive_current_limit_counts=30)
+                    previous = make_result(*args, extend_to_hall=False)
+                    result = make_result(*args)
+                    table = result['position_lut']
+                    self.assertEqual(table['count'], expected)
+                    self.assertNotIn('full_position_lut', result)
+                    self.assertTrue(result['quality_valid'], result['notes'])
+                    self.assertEqual(table['codes'][:previous['position_lut']['count']], previous['position_lut']['codes'])
+                    for record in (previous, result):
+                        replay = make_result(*args, **recorded_review_options(record))
+                        self.assertEqual(replay['position_lut'], record['position_lut'])
+                    if size == '中电机':
+                        self.assertNotIn('lut_hall_points', result)
+                    elif abs(back) > 21.9:
+                        self.assertEqual(result['lut_hall_points'], 221)
+                        self.assertIn('220 点上限', caption(result))
+                        self.assertEqual(table['outbound_counts'][-1], 0)
+                        self.assertEqual(table['codes'][-1], table['codes'][-2])
+                        self.assertNotEqual(corrected_wire(table, -21.9), -21.9)
+                        self.assertEqual(corrected_wire(table, back), back)
+                    else:
+                        self.assertNotIn('220 点上限', caption(result))
+
+    def test_group10_extension_never_pads_through_a_terminal_fold(self):
+        from prod_position_lut import recorded_review_options
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            rows = []
+            for leg, indices in [('outbound', range(481)), ('return', range(480, -1, -1))]:
+                for i in indices:
+                    x = i/40
+                    raw = 1.1 * min(x, 23 - x)
+                    rows.append(dict(direction=leg, raw_mm=raw, truth_mm=x, t=len(rows)*.01, seq=len(rows)+1))
+            write_rows(folder/'position_lut_samples.csv', rows)
+            cfg = dict(start_mm=0., end_mm=12., motor_size='小电机', position_datum=TAG+1, position_zero_rad=0.)
+            args = folder, dict(config=cfg, simulated=True), {}, dict(passive_current_limit_counts=30)
+            result = make_result(*args)
+            table = result['position_lut']
+            self.assertGreater(table['count'], 121)
+            self.assertLessEqual(table['count'], 128)
+            self.assertGreater(table['outbound_counts'][-1], 0)
+            self.assertLess(table['alignment_range']['stroke_mm'][-1], 11.5)
+            self.assertEqual(make_result(*args, **recorded_review_options(result))['position_lut'], table)
+
     def test_generated_group10_limit_includes_zero_and_reports_the_actual_range(self):
         from prod_report import export_measurement
         from prod_stage_flash import alignment_hall_table
@@ -208,12 +270,12 @@ class PositionTableTests(unittest.TestCase):
                     if limit == 200:
                         saved.pop('lut_point_limit')  # Original 1207 files did not record the limit.
                     saved['hall_fitted'] = True
-                    table = saved['alignment_position_lut']
+                    table = saved['position_lut']
                     self.assertEqual(table['count'], limit)
                     self.assertEqual(alignment_hall_table(saved, recipe, folder, simulated=True), table)
-                    self.assertEqual(refresh_hall_result(folder, saved, settings)['alignment_position_lut'], table)
-                    saved['alignment_position_lut'] = dict(table, crc32=table['crc32'] ^ 1)
-                    with self.assertRaisesRegex(ValueError, '实测位置不一致'):
+                    self.assertEqual(refresh_hall_result(folder, saved, settings)['position_lut'], table)
+                    saved['position_lut'] = dict(table, crc32=table['crc32'] ^ 1)
+                    with self.assertRaisesRegex(ValueError, '位置补偿表校验未通过'):
                         alignment_hall_table(saved, recipe, folder, simulated=True)
 
     def test_short_capture_cannot_fill_the_missing_stroke_endpoint(self):

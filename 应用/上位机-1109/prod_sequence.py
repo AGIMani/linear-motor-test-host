@@ -11,7 +11,8 @@ import json
 import math
 from pathlib import Path
 
-from prod_fixed_angle import FIGURE, KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, TRIALS, SCHEMA as FIXED, VECTOR_SCHEMAS
+from prod_fixed_angle import (FIGURE, KB_B_SWEEP_SCHEMA, KB_SWEEP_SCHEMA, TRIALS, SCHEMA as FIXED,
+                              VECTOR_SCHEMAS, require_fixed_period_k)
 from prod_analysis import VECTOR_THRUST_FORMULA_VERSION, vector_thrust_coefficient
 from prod_recipes import TASKS
 
@@ -327,6 +328,10 @@ def result_ready(task, result, folder, *, use_recorded_thrust_window=False):
                 or not all(_finite(result.get(k)) for k in ('best_b_deg', 'best_k_board', 'best_b_board', 'best_net_force_N'))
                 or not (result.get('scan') or [])):
             return False, result.get('error') or 'Kx+B 电角度 B 扫参尚未完成'
+        try:
+            require_fixed_period_k(result)
+        except ValueError as exc:
+            return False, str(exc)
         files = ['结果.json', 'B扫参汇总.csv', 'B扫参曲线.png']
         preflight = result.get('preflight_flash') or {}
         if preflight.get('alignment_range'):
@@ -443,12 +448,11 @@ def result_ready(task, result, folder, *, use_recorded_thrust_window=False):
         if result.get('sampling_coverage', {}).get('sufficient') is False:
             return False, '连续采样数据不足，请降低速度后重新测量齿槽力/摩擦力与霍尔'
         coefficients = result.get('firmware_coefficients') or {}
-        if 'host_adc_path' in result:
-            from prod_hall_adc_path import verified_result
-            if (result.get('sampling_coverage', {}).get('sufficient') is not True
-                    or result.get('hall_fitted') is not True or not verified_result(result)):
-                return False, '上位机双通道位置表或独立回程验证不完整'
-        elif 'position_lut' in result:
+        from prod_calibration import medium_hall_result
+        medium = medium_hall_result(result)
+        if medium and result.get('cos_error'):
+            return False, '组 13 尚未制表。'+result['cos_error']
+        if 'position_lut' in result:
             from prod_position_lut import valid_table
             if result.get('hall_fitted') is not True or not valid_table(result['position_lut']):
                 return False, '霍尔 0.1 mm 位置表尚未完成'
@@ -468,6 +472,8 @@ def result_ready(task, result, folder, *, use_recorded_thrust_window=False):
                 for pair in pairs):
             return False, '齿槽力或摩擦力尚未生成有效曲线数据'
         from prod_calibration import hall_table_filename
+        if medium and result.get('position_cos_lut'):
+            files += ['位置COS补偿表.json','位置COS补偿表.csv','位置COS补偿表.svg']
         files += [hall_table_filename(result), '位置误差.csv', '霍尔两路原始ADC.csv']
     else:
         positions = result.get('positions')

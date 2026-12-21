@@ -482,7 +482,7 @@ class DynamicCombinedCapture(HallStepCapture):
         from prod_position_lut import center_repair_note, check_outbound_nodes
         # Wait for the right-hand ruler sample of the final Hall frames. The
         # measuring move has already stopped, and the position trigger is disarmed.
-        if self.segments and self.segments[-1]['direction'] == 'outbound':
+        if self.segments:
             deadline = self.segments[-1]['continuous_end_mono_s'] + self.config['pair_gap_s']
             while time.monotonic() < deadline:
                 self.check()
@@ -491,14 +491,14 @@ class DynamicCombinedCapture(HallStepCapture):
             self.drain_raw()
         try:
             repaired = check_outbound_nodes(self.folder, self.config, self.config['passive_current_limit_counts'],
-                                            segments=self.segments)
+                                            segments=self.segments, log=self.log)
             if repaired:
                 self.log(center_repair_note(repaired))
         except PositionNodeError:
             raise
         except (ValueError, OSError, KeyError, TypeError) as exc:
             # Leave ordinary capture/fit diagnostics to the regular round-trip analysis.
-            self.log('去程节点暂无法核验，往返完成后复核：' + str(exc))
+            self.log('去程节点暂无法核验，制表时复核：' + str(exc))
 
     def execute(self):
         c = self.config
@@ -552,8 +552,9 @@ class DynamicCombinedCapture(HallStepCapture):
                                 if d == direction and i > completed]
                         if plan:
                             self._leg(direction, target, plan)
-                        if direction == 'outbound' and self.check_hall_nodes:
-                            self._check_outbound_nodes()
+                    # Either leg can set the shorter Group 10 range, even on a zero-first run.
+                    if self.check_hall_nodes:
+                        self._check_outbound_nodes()
             self.state = 'completed'
         except Stopped as exc:
             self.state, self.error = 'stopped', str(exc)

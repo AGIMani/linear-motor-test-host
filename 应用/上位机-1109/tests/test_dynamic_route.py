@@ -98,14 +98,15 @@ class RouteCaptureTests(unittest.TestCase):
             run.execute()
         return run,bench
 
-    def test_node_failure_stops_at_outbound_end_and_cleanup_fault_blocks_retry(self):
+    def test_node_check_waits_for_both_legs_and_cleanup_fault_blocks_retry(self):
         from prod_calibration import PositionNodeError
         reason = PositionNodeError('霍尔位置表节点回折')
         with tempfile.TemporaryDirectory() as name, patch('prod_position_lut.check_outbound_nodes', side_effect=reason):
             folder = Path(name)/'初测'
             with self.assertRaises(PositionNodeError):
                 self.run_capture(folder, -1.5, mode='zero', check_nodes=True)
-            self.assertEqual([s['direction'] for s in json.loads((folder/'segments.json').read_bytes())], ['outbound'])
+            self.assertEqual([s['direction'] for s in json.loads((folder/'segments.json').read_bytes())],
+                             ['outbound', 'return'])
             self.assertEqual(json.loads((folder/'result.json').read_bytes())['state'], 'failed')
             with patch('prod_dynamic_capture.wait_stopped', side_effect=RuntimeError('无反馈')):
                 failed, _ = self.run_capture(Path(name)/'停机异常', -1.5, mode='zero', check_nodes=True)

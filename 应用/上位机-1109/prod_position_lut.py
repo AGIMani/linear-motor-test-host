@@ -1,6 +1,8 @@
 """Production 0.1 mm Hall position table with direct int8 offset codes (0.1 mm/code, 0x20E Group 10)."""
 import bisect
 import csv
+from dataclasses import dataclass
+from itertools import pairwise
 import json
 import math
 from pathlib import Path
@@ -15,6 +17,10 @@ from prod_calibration import (PositionNodeError, _profile_value, check_medium_ha
 from prod_recipes import HALL_MIN_TRAVEL_MM
 
 STEP = 0.1
+COS_ENTRY_MM = 14.2
+COS_FULL_MM = 15.0
+COS_ENTRY_BIN = round(COS_ENTRY_MM / STEP)
+MEDIUM_COS_POLICY = 'medium_cos_v1'
 ZERO_OFFSET_TOLERANCE_MM = 0.2
 MAX_POINTS = 801
 FIRMWARE_MAX_POINTS = 220  # Group 10 carries one signed offset byte per point, including zero.
@@ -95,6 +101,24 @@ delta_table_crc = lut_table_crc
 
 def is_direct_table(table):
     return isinstance(table, dict) and (table.get('schema') == DIRECT_SCHEMA or 'codes' in table)
+
+
+def recorded_prefix_uses_medians(result):
+    """Only an archived prefix without a center review needs the old cut for CRC replay."""
+    table = result.get('alignment_position_lut') or result.get('position_lut') or {}
+    return bool(table.get('alignment_range') and 'group10_review' not in result)
+
+
+def recorded_review_options(result):
+    """Replay the original fold and grid policies so saved tables retain their CRC."""
+    return dict(legacy_prefix=recorded_prefix_uses_medians(result),
+                extend_to_hall='lut_hall_points' in result,
+                medium_cos=(result.get('group10_review') or {}).get('policy') == MEDIUM_COS_POLICY)
+
+
+def _medium_cos_capture(cfg, motor_size=None):
+    return (is_medium_hall_motor(cfg.get('motor_size'), cfg.get('source_motor_size'), motor_size)
+            and cfg.get('start_mm') == 0 and float(cfg['end_mm']) <= -COS_FULL_MM)
 
 
 def recorded_lut_point_limit(result):
@@ -440,9 +464,9 @@ def _rows(path):
         yield from csv.DictReader(stream)
 
 
-def _pair_segment(folder, cfg, direction, start, end, current_limit, adc):
+def _pair_segment(folder, cfg, direction, start, end, current_limit, adc, feedback=None, comparison=None):
     # ProductionApp selects the configured bench tools before measurements start.
-    from bench_telemetry import passive_current_complete
+    from bench_telemetry import passive_current_complete, decode_telemetry
 
     scales = []
     for row in _rows(folder/'raw_scale.csv'):
@@ -464,9 +488,19 @@ def _pair_segment(folder, cfg, direction, start, end, current_limit, adc):
         if not start <= t <= end:
             continue
         frame = bytes.fromhex(row['raw_hex'])
-        if len(frame) != 64 or frame[60:] != b'TLM3' or frame[20:22] != b'L1':
+        tag = frame[60:]
+        extended = comparison is not None and feedback is not None and tag in (b'HLP1', b'HLP2')
+        if extended:
+            packet = decode_telemetry(frame, allow_missing_passive_current=True)
+            raw = packet['hall_raw_position_mm']
+        elif len(frame) == 64 and tag == b'TLM3' and frame[20:22] == b'L1':
+            raw, = struct.unpack_from('<f', frame, 16)
+        else:
             raise ValueError('缺少板端原始霍尔位置标识，请使用配套查表固件重新采集')
-        raw, = struct.unpack_from('<f', frame, 16)
+        if comparison is not None:
+            fmt = tag.decode('ascii')
+            if comparison.setdefault('format', fmt) != fmt:
+                raise ValueError('复测遥测格式不一致，禁止混用不同来源的位置')
         zero, = struct.unpack_from('<f', frame, 52)
         currents = (*struct.unpack_from('<2f', frame, 8), *struct.unpack_from('<2i', frame, 24))
         if not math.isfinite(zero) or abs(zero - expected_zero) > 1e-6 or not math.isfinite(raw):
@@ -481,13 +515,28 @@ def _pair_segment(folder, cfg, direction, start, end, current_limit, adc):
         if b[2] != a[2]+1 or b[0]-a[0] > cfg['pair_gap_s']:
             continue
         truth = a[1] + (b[1]-a[1]) * ((t-a[0])/(b[0]-a[0]))
+        if feedback is not None:
+            if extended:
+                # All three values share the board mechanical zero. +4 includes
+                # an independent host offset and is kept separately for diagnostics.
+                board = packet['hall_blended_mm']
+                comparison.setdefault('group10_mm', []).append(packet['hall_group10_mm'])
+                comparison.setdefault('pos_act_mm', []).append(packet['pos_act'])
+            else:
+                board, = struct.unpack_from('<f', frame, 4)
+            if not math.isfinite(board):
+                raise ValueError('位置复测收到非有限的板端实际位置')
+            feedback.append(board)
         if adc is not None:
-            adc.append(struct.unpack_from('<2H', frame, 44))
+            adc.append((packet['hall_sin_raw'], packet['hall_cos_raw']) if extended
+                       else struct.unpack_from('<2H', frame, 44))
         yield (direction, raw, truth, t, int(row['seq']))
 
 
-def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None, current_segments=None, segment_starts=None):
+def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None, current_segments=None, segment_starts=None, feedback=None, comparison=None):
     if simulated:
+        if feedback is not None:
+            raise ValueError('模拟数据不能作为板端实测位置')
         rows = list(_rows(folder/'position_lut_samples.csv'))
         if adc is not None and all(r.get('sin_raw') and r.get('cos_raw') for r in rows):
             adc.extend((float(r['sin_raw']), float(r['cos_raw'])) for r in rows)
@@ -513,8 +562,6 @@ def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None, cur
             continue
         for seg in segments:
             direction = seg['direction']
-            if current_segments is not None and direction != 'outbound':
-                continue
             start = seg['start_mono_s']
             end = seg.get('continuous_end_mono_s') or seg.get('end_mono_s')
             if part != folder:
@@ -524,9 +571,9 @@ def measured_pairs(folder, cfg, current_limit, simulated=False, *, adc=None, cur
                 end = min(end, max(retained)) if end is not None else max(retained)
             if end is None: raise ValueError('连续测量缺少本次行程的结束时间')
             first = len(pairs)
-            pairs.extend(_pair_segment(part, cfg, direction, start, end, current_limit, adc))
+            pairs.extend(_pair_segment(part, cfg, direction, start, end, current_limit, adc, feedback, comparison))
             if segment_starts is not None and 0 < first < len(pairs):
-                if pairs[first-1][0] == direction == 'outbound':
+                if pairs[first-1][0] == direction:
                     segment_starts.add(first)
     return pairs
 
@@ -633,30 +680,42 @@ def _node_faults(offsets, direction_sign):
     return faults
 
 
-def _center_offsets(pairs, indices, targets, direction_sign, segment_starts):
-    """Estimate truth minus bin center from outbound frames in acquisition order."""
+def _center_values(pairs, indices, targets, direction_sign, segment_starts, *, ruler=False):
+    """Sample one leg at exact centers, then at continuous, forward crossings only."""
     raw, truth, times, seq = map(np.asarray, zip(*(pairs[i][1:] for i in indices)))
-    travel = direction_sign * raw
+    axis, values = (truth, raw) if ruler else (raw, truth)
+    travel = direction_sign * axis
     joined = (np.diff(indices) == 1) & (np.diff(seq) == 1) & (np.diff(times) > 0)
     if segment_starts:
         joined &= ~np.isin(indices[1:], list(segment_starts))
+    if ruler:
+        joined &= np.abs(np.diff(axis)) <= .5
 
-    offsets = {}
+    centers = {}
     for i in targets:
         center = i / 10
-        # Real telemetry stores the Hall position as float32. Simulated rows may be decimal.
-        exact = np.flatnonzero((raw == center) | (raw == float(np.float32(center))))
+        # Raw Hall is float32 on the wire. Ruler positions are interpolated doubles.
+        if ruler:
+            exact = np.flatnonzero(np.abs(axis - center) <= 1e-9)
+        else:
+            exact = np.flatnonzero((axis == center) | (axis == float(np.float32(center))))
         if exact.size:
-            offsets[i] = float(truth[exact[0]]) - center
+            centers[i] = float(values[exact[0]])
             continue
         target = direction_sign * center
         crossings = np.flatnonzero(joined & (travel[:-1] < target) & (target < travel[1:]))
         if crossings.size:
             left = crossings[0]
             right = left + 1
-            weight = (center - raw[left]) / (raw[right] - raw[left])
-            offsets[i] = float(truth[left] + weight * (truth[right] - truth[left])) - center
-    return offsets
+            weight = (center - axis[left]) / (axis[right] - axis[left])
+            centers[i] = float(values[left] + weight * (values[right] - values[left]))
+    return centers
+
+
+def _center_offsets(pairs, indices, targets, direction_sign, segment_starts):
+    """Estimate truth minus bin center from outbound frames in acquisition order."""
+    centers = _center_values(pairs, indices, targets, direction_sign, segment_starts)
+    return {i: value - i / 10 for i, value in centers.items()}
 
 
 def center_repair_note(indices):
@@ -664,7 +723,7 @@ def center_repair_note(indices):
     return f'霍尔档位 {centers} mm 已用中心法重算，整表节点复查通过'
 
 
-def _outbound_knots(pairs, indices, direction_sign, segment_starts=()):
+def _outbound_knots(pairs, indices, direction_sign, segment_starts=(), *, medium_review=None):
     buckets = {}
     for idx in indices:
         _, raw, truth, _, _ = pairs[idx]
@@ -676,6 +735,19 @@ def _outbound_knots(pairs, indices, direction_sign, segment_starts=()):
     faults = _node_faults(offsets, direction_sign)
     if not faults:
         return buckets, offsets, []
+
+    if medium_review is not None:
+        # Even with ordered ruler medians, two Hall knots can map to the same
+        # late ruler position. Discard the ambiguous branch from this fit only.
+        # Compare the physical nodes (µm), never the raw Hall bin numbers.
+        near_um = min((direction_sign * second for _, _, _, second in faults
+                       if direction_sign * second > round(COS_ENTRY_MM * 1000)), default=None)
+        if near_um is not None:
+            last = max(COS_ENTRY_BIN, (near_um + 50) // 100 - 1)
+            if medium_review.last is None or last < medium_review.last:
+                medium_review.last = last
+                kept = _retained_outbound(pairs, indices, direction_sign, last)
+                return _outbound_knots(pairs, kept, direction_sign, segment_starts)
 
     # Repair the union of the original faulty pairs once. The board zero stays anchored.
     targets = sorted({i for pair in faults for i in pair[:2] if i != 0}, reverse=direction_sign < 0)
@@ -720,13 +792,184 @@ def _outbound_indices(pairs, adc, cfg, motor_size=None):
     return indices
 
 
-def check_outbound_nodes(folder, cfg, current_limit, *, segments=None, simulated=False):
-    """Check a finished outbound leg, including any retained raw capture segments."""
+def _terminal_fold(profiles, *, confirmed=False):
+    """Find the earliest shared turn near a peak, ignoring dips that recover."""
+    stops = []
+    for profile in profiles.values():
+        if len(profile) < 3:
+            continue
+        indices = sorted(profile)
+        values = np.array([profile[i] for i in indices])
+        high = int(np.argmax(values))
+        peak = values[high]
+        if peak - values[high:].min() > STEP / 2:
+            confirmed = True
+        turns = np.flatnonzero((np.diff(values) <= 0) & (values[:-1] >= peak - STEP / 2))
+        if turns.size:
+            stops.append(indices[turns[0]])
+    return min(stops) if confirmed and stops else None
+
+
+@dataclass
+class _RulerReview:
+    profiles: dict
+    initial_last: int | None
+    last: int | None
+    checked: int
+    medium_cos: bool = False
+
+    def note(self):
+        if self.medium_cos:
+            status = '已用中心法复查通过' if self.checked else '单调性检查通过'
+            scope = ('组 10 保留全行程' if self.last is None else
+                     f'组 10 仅使用磁栅行程 {self.last/10:.1f} mm 档及以前的有效映射')
+            return f'中电机 0～{COS_ENTRY_MM:g} mm {status}，{scope}。末段由组 10 与组 13 融合，保留全程数据'
+        if self.last is None:
+            return '组 10 全行程中心法复查通过，保留全行程'
+        cutoff = f'{self.last/10:.1f} mm'
+        if self.initial_last is not None and self.initial_last != self.last:
+            cutoff = f'{self.initial_last/10:.1f} → ' + cutoff
+        return f'组 10 全行程中心法复查后末端仍有回折，按两程共同有效段制表，磁栅行程截止档 {cutoff}'
+
+
+def _review_ruler(pairs, sign, segment_starts=(), *, legacy_prefix=False, medium_cos=False):
+    """Check both legs. Only the Hall-only region is mandatory for a COS capture."""
+    profiles = {}
+    corrected = {}
+    checked = 0
+    end_confirmed = False
+    for leg in ('outbound', 'return'):
+        indices = [i for i, row in enumerate(pairs) if row[0] == leg]
+        groups = {}
+        entry_samples = []
+        for i in indices:
+            _, raw, truth, _, _ = pairs[i]
+            k = math.floor(sign * truth * (1 / STEP) + .5)
+            if k >= 0:
+                groups.setdefault(k, []).append(sign * raw)
+                if medium_cos and k == COS_ENTRY_BIN and sign * truth <= COS_ENTRY_MM:
+                    entry_samples.append(sign * raw)
+        # The 14.2 bin straddles the boundary. Later samples may have turned.
+        if entry_samples:
+            groups[COS_ENTRY_BIN] = entry_samples
+        bins = sorted(groups)
+        medians = {k: float(np.median(groups[k])) for k in bins}
+        profiles[leg] = medians
+        corrected[leg] = medians.copy()
+        if legacy_prefix or len(bins) < 3:
+            continue
+        faults = [(i, j) for i, j in zip(bins, bins[1:])
+                  if (not medium_cos or j <= COS_ENTRY_BIN) and medians[j] <= medians[i]]
+        if not faults:
+            continue
+        targets = {sign * k for pair in faults for k in pair}
+        checked += len(targets)
+        direction = sign if leg == 'outbound' else -sign
+        centers = _center_values(pairs, indices, targets, direction, segment_starts, ruler=True)
+        # Do not improve a pair with just one side measured, or bridge a capture break.
+        missing = {k for pair in faults if any(sign * j not in centers for j in pair) for k in pair}
+        for k, raw in centers.items():
+            if sign * k not in missing:
+                corrected[leg][sign * k] = sign * raw
+        if medium_cos:
+            continue
+        # A small dip alone is inconclusive. If both final centers independently
+        # confirm the same reversal, handle it as an end fold, not an interior retry.
+        i, j = bins[-2:]
+        if (j == i + 1 and medians[j] <= medians[i] and i not in missing and j not in missing
+                and corrected[leg][j] <= corrected[leg][i]):
+            end_confirmed = True
+    if medium_cos:
+        # A second branch of the Hall curve would give one raw bin two ruler
+        # positions. Limit only the scalar fit, even if the dip later recovers.
+        last = min((i for profile in corrected.values() for i, j in pairwise(profile)
+                    if i >= COS_ENTRY_BIN and profile[j] <= profile[i]), default=None)
+        return _RulerReview(corrected, last, last, checked, medium_cos=True)
+    initial = _terminal_fold(profiles)
+    # A confirmed drop must fully recover. A smaller residual fold still limits the table.
+    last = _terminal_fold(corrected, confirmed=end_confirmed or initial is not None)
+    return _RulerReview(corrected, initial, last, checked)
+
+
+def _group10_fold_bin(pairs, sign, segment_starts=(), *, legacy_prefix=False):
+    return _review_ruler(pairs, sign, segment_starts, legacy_prefix=legacy_prefix).last
+
+
+def _retained_outbound(pairs, outbound, sign, last):
+    if last is None:
+        return outbound
+    # A folded raw reading can re-enter an earlier Hall bin. Cut on the
+    # independent ruler and preserve original indices for split-run repairs.
+    # A sharp reversal can start inside the last 0.1 mm bin on either leg.
+    edge = {'outbound': [], 'return': []}
+    bins = []
+    for leg, raw, truth, _, _ in pairs:
+        index = math.floor(sign * truth * (1 / STEP) + .5)
+        bins.append(index)
+        if index == last and leg in edge:
+            edge[leg].append((sign * truth, sign * raw))
+    stop = math.inf
+    for points in edge.values():
+        if points:
+            turn, peak = max(points, key=lambda p: p[1])
+            if any(y > turn and peak - x > STEP / 2 for y, x in points):
+                stop = min(stop, turn)
+    return [i for i in outbound if bins[i] <= last and sign * pairs[i][2] <= stop]
+
+
+def _check_ruler_order(review):
+    """Interior folds must trigger a new pass, never discard the remaining stroke."""
+    for leg, profile in review.profiles.items():
+        if len(profile) < 3 and review.last is None:
+            continue  # Two points suffice for a zero check, not a reversal.
+        limit = COS_ENTRY_BIN if review.medium_cos else review.last
+        bins = [k for k in profile if limit is None or k <= limit]
+        for i, j in zip(bins, bins[1:]):
+            first, second = profile[i], profile[j]
+            if second > first:
+                continue
+            # The first two ruler bins can still measure the same board zero knot.
+            if (i == 0 and j == 1 and profile.get(2, 0.) > STEP / 2
+                    and max(abs(first), abs(second), first - second) < STEP / 2):
+                continue
+            name = '去程' if leg == 'outbound' else '回程'
+            raise PositionNodeError(f'中心法复查后，{name}磁栅行程 {i/10:.1f} 至 {j/10:.1f} mm '
+                                    '的霍尔位置仍持平或回折，去回程没有共同的单调板表区间')
+
+
+def _group10_knots(pairs, outbound, sign, segment_starts, *, legacy_prefix=False, medium_cos=False):
+    """Select the usable Hall branch without removing any samples from the capture."""
+    review = _review_ruler(pairs, sign, segment_starts, legacy_prefix=legacy_prefix,
+                           medium_cos=medium_cos and not legacy_prefix)
+    if review.medium_cos:
+        _check_ruler_order(review)
+        kept = _retained_outbound(pairs, outbound, sign, review.last)
+        return review, _outbound_knots(pairs, kept, sign, segment_starts, medium_review=review)
+    try:
+        knots = _outbound_knots(pairs, outbound, sign, segment_starts)
+    except ValueError:
+        # A confirmed tail can re-enter even the zero bin. Refit from clean
+        # measurements below. Without a residual turn the error is a real failure.
+        if review.last is None:
+            raise
+    if review.last is not None:
+        kept = _retained_outbound(pairs, outbound, sign, review.last)
+        knots = _outbound_knots(pairs, kept, sign, segment_starts)
+    _check_ruler_order(review)
+    return review, knots
+
+
+def check_outbound_nodes(folder, cfg, current_limit, *, segments=None, simulated=False, log=None):
+    """Check Group 10 nodes on the common usable stroke, including resumed segments."""
     adc, segment_starts = [], set()
     pairs = measured_pairs(folder, cfg, current_limit, simulated, adc=adc, current_segments=segments,
                            segment_starts=segment_starts)
     outbound = _outbound_indices(pairs, adc, cfg)
-    _, _, repaired = _outbound_knots(pairs, outbound, -1 if cfg['end_mm'] < 0 else 1, segment_starts)
+    sign = -1 if cfg['end_mm'] < 0 else 1
+    review, (_, _, repaired) = _group10_knots(pairs, outbound, sign, segment_starts,
+                                             medium_cos=_medium_cos_capture(cfg))
+    if log and (review.checked or review.medium_cos):
+        log(review.note())
     return repaired
 
 
@@ -765,8 +1008,19 @@ def _build_outbound_lut(buckets, offsets_mm, direction_sign, point_limit):
     return codes, fine_offsets, counts, max_step
 
 
+def _validate_prefix(legs, ruler, profiles, last, end):
+    for leg, profile in profiles.items():
+        mask = legs == leg
+        indices = [k for k in profile if k <= last]
+        if (not indices or indices[0] > 1 or np.min(np.abs(ruler[mask])) > STEP
+                or np.min(np.abs(ruler[mask] - abs(end))) > STEP):
+            raise ValueError('局部板表缺少去程或回程的行程端点实测')
+        if any(j != i + 1 for i, j in zip(indices, indices[1:])):
+            raise ValueError('回折前磁栅实测档位不连续，无法确认板端标定区间')
+
+
 def alignment_prefix_table(pairs, cfg, arrival_mm, *, return_limits=(None, None), segment_starts=(),
-                           point_limit=FIRMWARE_MAX_POINTS, size_by_stroke=True):
+                           point_limit=FIRMWARE_MAX_POINTS, size_by_stroke=True, reviewed=None):
     """Fit a Group 10 table only on the common monotone prefix of the two measured legs."""
     if size_by_stroke:
         point_limit = min(point_limit, _stroke_point_count(cfg))
@@ -780,49 +1034,24 @@ def alignment_prefix_table(pairs, cfg, arrival_mm, *, return_limits=(None, None)
     raw = sign * np.asarray(board, dtype=float)
     if raw.shape != ruler.shape or not np.all(np.isfinite(raw)) or not np.all(np.isfinite(ruler)):
         raise ValueError('缺少与磁栅同步的有限板端位置')
-    _outbound_knots(pairs, np.flatnonzero(legs == 'outbound'), sign, segment_starts)
-    bins = np.floor(ruler / STEP + .5).astype(int)
-    stops = []
-    fold_found = False
-    for leg in ('outbound', 'return'):
-        mask = legs == leg
-        bins_leg = bins[mask]
-        indices = np.unique(bins_leg[bins_leg >= 0])
-        if (not len(indices) or indices[0] > 1 or np.min(np.abs(ruler[mask])) > STEP
-                or np.min(np.abs(ruler[mask] - abs(end))) > STEP):
-            raise ValueError('局部板表缺少去程或回程的行程端点实测')
-        departure = raw[mask & (bins == 2)]
-        leaves_zero_knot = departure.size > 0 and np.median(departure) > STEP / 2
-        previous = None
-        for i, index in enumerate(indices):
-            if i and index != indices[i-1] + 1:
-                raise ValueError('回折前磁栅实测档位不连续，无法确认板端标定区间')
-            median = float(np.median(raw[mask & (bins == index)]))
-            if previous is not None and median <= previous:
-                # At departure the first two ruler bins can still measure the same
-                # board zero knot. Require the very next measured bin to leave it.
-                zero_jitter = (index == 1 and leaves_zero_knot and
-                               max(abs(previous), abs(median), previous - median) < STEP / 2)
-                if not zero_jitter:
-                    fold_found = True
-                    break
-            previous = median
-            last = int(index)
-        stops.append(last)
-    last = min(stops)
-    # Only a physical end fold may limit the range. Fine node errors are fatal.
+    indices = np.flatnonzero(legs == 'outbound')
+    review, knots = reviewed or _group10_knots(pairs, indices, sign, segment_starts,
+                                              medium_cos=_medium_cos_capture(cfg))
+    last = review.last
+    if last is None:
+        raise ValueError('实测去回程未识别到可截取的末端回折，无法生成局部板表')
     while last >= 1:
-        outbound = np.flatnonzero((legs == 'outbound') & (bins <= last))
-        buckets, offsets, _ = _outbound_knots(pairs, outbound, sign, segment_starts)
+        if last != review.last:
+            outbound = _retained_outbound(pairs, indices, sign, last)
+            knots = _outbound_knots(pairs, outbound, sign, segment_starts)
+        buckets, offsets, _ = knots
+        _validate_prefix(legs, ruler, review.profiles, last, end)
         codes, fine, counts, max_step = _build_outbound_lut(buckets, offsets, sign, point_limit)
         if np.all(1 + sign * np.diff(codes) >= 0):
             break
-        fold_found = True
         last -= 1
     else:
         raise ValueError('去回程没有共同的单调板表区间')
-    if not fold_found:
-        raise ValueError('实测去回程未识别到可截取的末端回折，无法生成局部板表')
     table = _build_direct_table(2 if sign > 0 else 1, codes, zero_rad=cfg['position_zero_rad'],
                                 datum=cfg['position_datum'], outbound_counts=counts, fine_offset_um=fine)
     if not valid_table(table):
@@ -873,71 +1102,39 @@ def alignment_stroke(recipe, receipt):
     return stroke
 
 
-def _dual_channel_result(pairs, adc, cfg, profile, settings, sizes, *, retained_prefix=False):
-    if len(adc) != len(pairs):
-        raise ValueError('板端位置表回折，缺少同步的双通道原始 ADC，无法重算上位机位置')
-    from prod_hall_adc_path import fit_path, position_from_adc, validation_limits
-    path = fit_path(pairs, adc, cfg, motor_size=_profile_value(profile, 'motor_size'), retained_prefix=retained_prefix)
-    series, metrics = position_series(pairs, position_from_adc(path, adc))
-    series['adc'] = [list(reading) for reading in adc]
-    rmse_limit, max_limit = validation_limits(settings, *sizes)
-    error = metrics['return_validation']['after']
-    if not all(math.isfinite(error[k]) for k in ('rmse_mm', 'max_abs_mm')):
-        raise ValueError('回程误差统计含非有限数值')
-    if rmse_limit is not None and (error['rmse_mm'] > rmse_limit or error['max_abs_mm'] > max_limit):
-        raise ValueError(f"双通道位置回程验证超限。RMSE {error['rmse_mm']:.4f}/{rmse_limit:g} mm，"
-                         f"最大误差 {error['max_abs_mm']:.4f}/{max_limit:g} mm，请复核霍尔信号")
-    calibration = dict(host_adc_path=path, validation_stroke_mm=[cfg['start_mm'], cfg['end_mm']],
-                       model='上位机双通道霍尔位置标定',
-                       fit='按去程磁栅位置建立 Sin/Cos 轨迹，回程仅以双通道 ADC 估计位置并与磁栅独立比较')
-    issues = []
-    for leg in ('outbound', 'return'):
-        truth = [p[2] for p in pairs if p[0] == leg]
-        if any(min(abs(x-end) for x in truth) > STEP for end in (cfg['start_mm'], cfg['end_mm'])):
-            issues.append('同步采样未覆盖端点附近的完整行程：'+leg)
-    limits = hall_return_limits(settings, *sizes)
-    if issues:
-        raise ValueError('双通道位置标定未通过全行程验证。'+'、'.join(issues))
-    return dict(**calibration, series=series, metrics=metrics, profile=profile, quality_valid=True,
-                limits_configured=all(x is not None for x in limits), notes=[],
-                outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'))
-
-
-def _folded_result(pairs, adc, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke):
+def _folded_result(pairs, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke, reviewed):
+    """只用回折前的单调区间生成组 10。原始全行程保留给组 13 和独立复测。"""
     from prod_kb_sweep import SWEEP_ARRIVAL_MM
-    if len(adc) != len(pairs):
-        raise ValueError('板端位置表回折，缺少同步的双通道原始 ADC，无法核验保留区间')
-    try:
-        table = alignment_prefix_table(pairs, cfg, SWEEP_ARRIVAL_MM, return_limits=hall_return_limits(settings, *sizes),
-                                       segment_starts=segment_starts, point_limit=point_limit, size_by_stroke=size_by_stroke)
-    except PositionNodeError:
-        raise
-    except ValueError as exc:
-        result = _dual_channel_result(pairs, adc, cfg, profile, settings, sizes)
-        result['notes'].append(MISSING_PREFIX_NOTE+str(exc))
-        return result
-    try:
-        result = _dual_channel_result(pairs, adc, cfg, profile, settings, sizes)
-    except ValueError:
-        # A crossing beyond the retained endpoint need not invalidate the measured prefix.
-        # Check the actual two-channel frames within that prefix before accepting it.
-        start, end = table['alignment_range']['stroke_mm']
-        sign = 1 if end > start else -1
-        usable = [i for i, row in enumerate(pairs) if -STEP <= sign * row[2] <= abs(end)]
-        retained = [pairs[i] for i in usable]
-        readings = [adc[i] for i in usable]
-        checked = _dual_channel_result(retained, readings, dict(cfg, end_mm=end), profile, settings, sizes,
-                                       retained_prefix=True)
-        series, metrics = series_for(retained, table)
-        return dict(position_lut=table, series=series, metrics=metrics, profile=profile,
-                    model='回折前实测区间的一维位置表', fit='去程制表，回程独立验证，有效范围内计算误差',
-                    quality_valid=True, limits_configured=checked['limits_configured'], notes=[],
-                    outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'))
-    result['alignment_position_lut'] = table
-    return result
+    limits = hall_return_limits(settings, *sizes)
+    table = alignment_prefix_table(pairs, cfg, SWEEP_ARRIVAL_MM, return_limits=limits,
+                                   segment_starts=segment_starts, point_limit=point_limit,
+                                   size_by_stroke=size_by_stroke, reviewed=reviewed)
+    series, metrics = series_for(pairs, table)
+    return dict(position_lut=table, series=series, metrics=metrics, profile=profile,
+                model='组 10 回折前的单调区间', fit='去程制表，回程校验组 10 量化码',
+                quality_valid=True, limits_configured=all(x is not None for x in limits), notes=[],
+                outbound_points=series['direction'].count('outbound'),
+                return_points=series['direction'].count('return'))
 
 
-def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, size_by_stroke=True):
+def _check_cos_entry(table, pairs, outbound, review):
+    """A COS estimate alone cannot start the firmware latch on the outbound leg."""
+    kept = _retained_outbound(pairs, outbound, -1, review.last)
+    raw = np.asarray([pairs[i][1] for i in kept])
+    travel = np.asarray([-pairs[i][2] for i in kept])
+    # Beyond the last knot the board returns raw Hall. Do not count that jump
+    # as a valid entry. The firmware comparison is strict and uses float32.
+    g = -corrected_wire(table, raw).astype(np.float32)
+    transition = (travel >= COS_ENTRY_MM) & (travel <= COS_FULL_MM)
+    crossed = in_table_mask(table, raw) & transition & (g > np.float32(COS_ENTRY_MM))
+    if not crossed.any():
+        raise PositionNodeError(f'中电机去程 {COS_ENTRY_MM:g}～{COS_FULL_MM:g} mm 内，组 10 表内量化位置未越过 '
+                                f'{COS_ENTRY_MM:g} mm，无法确认组 13 能进入融合区')
+    return float(travel[np.flatnonzero(crossed)[0]])
+
+
+def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, size_by_stroke=True,
+                legacy_prefix=False, medium_cos=True, extend_to_hall=True):
     point_limit = FIRMWARE_MAX_POINTS if lut_point_limit is None else lut_point_limit
     cfg = metadata['config']
     sizing = dict(lut_point_limit=point_limit)
@@ -956,26 +1153,41 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
     enable = 1 if direction_sign < 0 else 2
     out_indices = _outbound_indices(pairs, adc, cfg, _profile_value(profile, 'motor_size'))
 
-    # Use ruler order on both legs, including captures that start at the far end.
-    rail_end_fold = False
-    for leg in ('outbound', 'return'):
-        groups = {}
-        for direction, raw, truth, _, _ in pairs:
-            if direction == leg:
-                index = math.floor(direction_sign * truth / STEP + .5)
-                groups.setdefault(index, []).append(direction_sign * raw)
-        medians = np.array([np.median(groups[i]) for i in sorted(groups)])
-        if medians.size and np.any(np.maximum.accumulate(medians) - medians > STEP/2):
-            rail_end_fold = True
-            break
-    buckets, offsets, repaired = _outbound_knots(pairs, out_indices, direction_sign, segment_starts)
-    if rail_end_fold:
-        result = _folded_result(pairs, adc, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke)
+    review, knots = _group10_knots(pairs, out_indices, direction_sign, segment_starts,
+                                    legacy_prefix=legacy_prefix,
+                                    medium_cos=medium_cos and _medium_cos_capture(cfg, sizes[-1]))
+    # Group 10 indexes raw Hall, not ruler travel. Both legs determine the
+    # required range, but only the outbound samples determine the offsets.
+    extend_to_hall = size_by_stroke and extend_to_hall and hall_motor_profile(*sizes) in ('large', 'small')
+    if extend_to_hall:
+        max_raw = max(direction_sign * p[1] for p in pairs)
+        sizing['lut_hall_points'] = 1 + math.ceil(round(max_raw / STEP, 9))
+
+    if not legacy_prefix and (review.medium_cos or review.checked or knots[2]):
+        sizing['group10_review'] = dict(initial_fold_bin=review.initial_last, fold_bin=review.last,
+                                        checked_bins=review.checked, repaired_hall_bins=knots[2],
+                                        note=review.note() if review.medium_cos or review.checked else center_repair_note(knots[2]))
+
+    def check_entry(table):
+        if review.medium_cos:
+            entry = _check_cos_entry(table, pairs, out_indices, review)
+            sizing['group10_review'].update(policy=MEDIUM_COS_POLICY, transition_check_mm=entry)
+
+    if review.last is not None:
+        # A folded table stops at the last usable outbound knot, with no tail padding.
+        result = _folded_result(pairs, cfg, profile, settings, sizes, segment_starts, point_limit,
+                                size_by_stroke and not extend_to_hall, (review, knots))
+        check_entry(result['position_lut'])
+        if review.medium_cos or review.checked:
+            result['fit'] += '。' + review.note()
         result.update(sizing)
-        if segment_starts and result.get('host_adc_path'):
+        if segment_starts:
             result['series']['hall_segment_starts'] = sorted(segment_starts)
         return result
+    buckets, offsets, repaired = knots
     grid_count = sizing.get('lut_requested_points', point_limit)
+    if extend_to_hall:
+        grid_count = max(grid_count, min(sizing['lut_hall_points'], point_limit))
     codes, fine_offsets, counts, max_step = _build_outbound_lut(buckets, offsets, direction_sign, grid_count)
     if not size_by_stroke:
         # Reproduce the grid and CRC of results saved before stroke-based sizing.
@@ -1006,6 +1218,7 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
     if not valid_table(table):
         raise ValueError('生成的 0.1 mm/码 位置补偿表校验未通过，请检查零点与原始配对')
 
+    check_entry(table)
     local_table = table
     if grid_count > point_limit:
         local_table = dict(enable=enable, step_mm=STEP, count=grid_count, codes=codes,
@@ -1038,8 +1251,12 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
         wrong_side = int(np.sum(direction_sign * raw_arr < 0))
         if wrong_side:
             issues.append(f'有 {wrong_side} 个原始霍尔采样点越过零点，落在设定行程的反方向')
-        past_end = int(np.sum(direction_sign * raw_arr * 10 > grid_count - 1))
-        if past_end:
+        last_index = table['count'] - 1 if extend_to_hall else grid_count - 1
+        past_end = int(np.sum(direction_sign * raw_arr * 10 > last_index))
+        if past_end and extend_to_hall and table['count'] == point_limit:
+            notes.append(f'组 10 已达 {point_limit} 点上限，制表时有 {past_end} 帧原始霍尔位置超过表尾，'
+                         '表外由固件返回原始位置')
+        elif past_end:
             notes.append(f'有 {past_end} 个原始霍尔采样点超过设定行程的末档，已从表内修正统计中排除')
     elif (out_of_lut := int(np.sum(~in_lut_arr))):
         last_raw = knot_raw_mm(table, table['count'] - 1)
@@ -1052,13 +1269,17 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
             if metrics['return_validation']['after'][key] > limit: issues.append('回程验证超过门限 '+key)
     payload = dict(position_lut=table, **sizing, series=series, metrics=metrics,
                    firmware_lut_metrics=firmware_lut_metrics, profile=profile,
-                   model='测试结果采用 0.1 mm 分档 1 um 精细差值线性插值展示；下发 Flash 组 0x0A 采用 0.1 mm/码 int8 编码（每点 1 B）',
+                   model='组 10 位置表，步距 0.1 mm，int8 补偿码',
                    quality_valid=not issues,
                    limits_configured=all(x is not None for x in limits), notes=issues + notes,
                    outbound_points=series['direction'].count('outbound'), return_points=series['direction'].count('return'),
-                   fit='同一工件零点；去程按 0.1 mm 分档保留 1 um 精细差值用于结果展示与回程验证，同时量化为 0.1 mm/码 int8 下发板端 Flash')
+                   fit='同一工件零点，去程制表，回程检查制表数据。实际精度见板端复测')
     if local_table is not table:
         payload['full_position_lut'] = local_table
+    if segment_starts:
+        payload['series']['hall_segment_starts'] = sorted(segment_starts)
+    if review.medium_cos or review.checked:
+        payload['fit'] += '。' + review.note()
     if repaired:
         payload['fit'] += '。' + center_repair_note(repaired)
     return payload
