@@ -6,6 +6,13 @@ import prod_board_position as board
 from prod_motion_origin import within_zero_tolerance
 
 
+def phase_comp_source(record):
+    """Bind an unfinished Flash check to its capture and all 36 board values."""
+    from prod_position_protocol import extract_current_comp_groups
+    groups, _ = extract_current_comp_groups(record['result'])
+    return dict(started=record['started'], groups=[list(groups[g]) for g in (2, 3, 4, 5)])
+
+
 def hall_source(hall):
     """Identify the exact calibration used to start a new current/Hall scan."""
     result = hall.get('result') or {}
@@ -57,6 +64,12 @@ def phase_origin_task(session, task):
     path = session.folder / '流程状态.json'
     if path.is_file():
         saved = json.loads(path.read_text('utf-8-sig'))
+        if (saved.get('current') == saved.get('single_task') == 'hall'
+                and saved.get('single_hall_pending') and saved.get('simulated') is False):
+            return 'hall'
+        if (saved.get('current') == saved.get('single_task') == 'phase_hall'
+                and saved.get('single_phase_pending') and saved.get('simulated') is False):
+            return 'phase_hall'
         if (saved.get('current') == 'phase_hall' and not saved.get('single_task')
                 and saved.get('simulated') is False):
             if saved.get('remeasure_pending') == 'phase_hall' and pending_handoff(session, saved):
@@ -98,7 +111,7 @@ def check_origin(session, recipe, bench):
     lut = rec['result']['position_lut']
     proof = getattr(bench, 'position_datum', None) or {}
     if getattr(bench.service, 'stop_unconfirmed', False):
-        raise ValueError('台架停止状态尚未确认，已暂停实验 2')
+        raise ValueError('台架停止状态尚未确认，已暂停')
     if (data.get('simulated') is not False or session.origin_for('hall') != origin
             or cfg['scale_reference_mm'] != origin['reference_mm'] or cfg['coordinate_sign'] != origin['axis_sign']
             or cfg['can_motor_id'] != recipe['motor_id'] or proof.get('node') != recipe['motor_id']
@@ -107,7 +120,7 @@ def check_origin(session, recipe, bench):
             or (cfg['start_mm'], cfg['end_mm']) != (recipe['start_mm'], recipe['end_mm'])
             or cfg['position_datum'] != lut['datum'] or cfg['position_zero_rad'] != lut['zero_rad']
             or proof.get('datum') != lut['datum'] or proof.get('zero_rad') != lut['zero_rad']):
-        raise ValueError('实验 2 续测的原工件零点、方向、节点或行程不符，请恢复记录零点后再继续')
+        raise ValueError('当前工件零点、方向、节点或行程与制表记录不符，请恢复记录零点后再继续')
 
 
 def passed_validation(record, recipe):

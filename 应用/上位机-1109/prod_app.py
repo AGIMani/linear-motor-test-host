@@ -27,7 +27,7 @@ from prod_fixed_angle import SCHEMA as FIXED_ANGLE, VECTOR_SCHEMAS
 from prod_devices import BenchLink, CanLink
 from prod_hall_setup import HallSetupPanel
 from prod_sequence_ui import SequencePanel, full_flow_recipe
-from prod_stage_flash import alignment_hall_table, check_hall_normalization, uses_scoped_alignment
+from prod_stage_flash import alignment_hall_table, check_hall_normalization
 from prod_sequence import ORDER
 from prod_vector_scan import PWM_OFF_UNCONFIRMED, STEPPER_STOP_UNCONFIRMED, VECTOR_ANGLE_WAIT_S
 from prod_workflow import TestJob, RealMeasurements, SimMeasurements, refresh_hall_result
@@ -157,7 +157,7 @@ import prod_board_position as board
 class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
     def __init__(self, config=None, simulate=False, results=None):
         super().__init__()
-        self.title('生产测试上位机 1.3.2' + (' · 模拟模式' if simulate else ''))
+        self.title('生产测试上位机 V1.3.2（1221）' + (' · 模拟模式' if simulate else ''))
         self.geometry('1360x900'); self.minsize(1100, 740)
         self.configure(bg=BG)
         self.config_data = copy.deepcopy(config or load_config()[0])
@@ -1141,7 +1141,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                 proof = proof or saved_datum
                 self.bench.position_datum = None
                 if resume_origin and not proof:
-                    raise ValueError('实验 2 续测缺少原板端零点凭据，已暂停')
+                    raise ValueError('续测缺少原板端零点凭据，已暂停')
                 if proof:
                     info = self.can.position_info()
                     rel_now = (absolute - reference) * sign
@@ -1152,7 +1152,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                     if resume_origin and (pending_rebase or info.get('from_flash') != 1
                                           or info.get('datum') != proof['datum']
                                           or info.get('zero_rad') != proof['zero_rad']):
-                        raise ValueError('实验 2 续测时组 7 零点与原记录不符，已暂停，未改写板端')
+                        raise ValueError('续测时组 7 零点与原记录不符，已暂停，未改写板端')
                     if pending_rebase:
                         # Keep the workpiece reference pending until Hall capture returns to it.
                         proof = dict(proof, zero_rad=info['zero_rad'], datum=info['datum'])
@@ -1396,6 +1396,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
             self._sync_workpiece_flash(restore_base=True)
         hall_done = bool(entries.get('hall', {}).get('completed'))
         phase_done = bool(entries.get('phase_hall', {}).get('completed'))
+        thrust_done = bool(entries.get('thrust_scan', {}).get('completed'))
         self._sequence_check('thrust_scan', 2, thrust_done)
         self._sequence_check('phase_hall', 0, hall_done)
         self._sequence_check('elec_alignment', 1, bool(hall_done and phase_done))
@@ -2020,8 +2021,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                     self.remeasure_experiment(task, current_only=current_only))
         try:
             independent = self.sequence.single_task == task
-            use_flash = not independent or uses_scoped_alignment(task, self.session)
-            if task in ('elec_alignment', 'thrust_scan') and use_flash and not self._sequence_stage_params_ready(task):
+            if task in ('elec_alignment', 'thrust_scan') and not self._sequence_stage_params_ready(task):
                 raise ValueError('当前工件的本项板端参数尚未通过 Flash 回读核验')
             if task in ('elec_alignment', 'hall', 'thrust', 'thrust_scan'):self._sequence_require_start_firmware(task)
             if self.fault_latched:raise ValueError(self._stop_status_message())
@@ -2048,7 +2048,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
             if task == 'thrust_scan':
                 from prod_vector_scan import vector_scan_config
                 vector_config = vector_scan_config(recipe, self.config_data['bench'], task=task,
-                    preflight_flash=self.sequence_elec_flash[1] if use_flash else None)
+                    preflight_flash=self.sequence_elec_flash[1])
             if self._measurement_session(recipe, task, resume=resume or current_only) is None:
                 return
             if task in ('elec_alignment', 'hall', 'thrust', 'thrust_scan'):self._sequence_require_start_firmware(task)
@@ -2062,9 +2062,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
             if (current_only or resume) and task != 'elec_alignment' and self.session.origin_for(task)!=dict(reference_mm=reference,axis_sign=axis):
                 raise ValueError('零点与记录不一致，请点击恢复记录零点；不要重新设零后混合数据')
             if task == 'elec_alignment':
-                if self.sequence.active and self.sequence.single_task is None:
-                    # Validate prior Hall LUT and Phase-Hall records in the full sequence.
-                    self._require_angle_inputs()
+                self._require_angle_inputs()
                 category = self.session.folder/self.session.data['measurements'].get(task, {}).get('folder', '电角度标定')
                 from prod_kb_sweep import (
                     CHECKPOINT_FILE, LegacyBoardBCheckpoint, kb_sweep_config, load_sweep_checkpoint,
@@ -2073,7 +2071,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                 options = resume_sweep_options(category) if resume else {}
                 vector_config = kb_sweep_config(
                     recipe, self.config_data['bench'], thrust_cfg=self.config_data.get('thrust_test'),
-                    preflight_flash=self.sequence_elec_flash[1] if use_flash else None, **options)
+                    preflight_flash=self.sequence_elec_flash[1], **options)
                 if resume and (category/CHECKPOINT_FILE).is_file():
                     try:
                         load_sweep_checkpoint(category, vector_config, simulated=self.simulate)
@@ -2866,7 +2864,8 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
         self.draw_phase_hall()
         self.refresh_records()
         if job.state == 'completed':
-            self.notify('电流对霍尔影响测量完成，结果已保存')
+            self.notify('实验 2 采集已保存，准备核验组 2～5' if self.sequence.single_task == 'phase_hall'
+                        else '电流对霍尔影响测量完成，结果已保存')
         else:
             self.notify(job.error or '电流对霍尔影响测量已停止')
         self._sequence_job_finished(job)
@@ -2942,6 +2941,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                 '已完成，但霍尔位置表未生成' if hall_fit_failed
                 else '数据不足，已保留原始记录，请降低速度重测' if sampling_short
                 else '已完成，霍尔仅完成局部拟合' if hall_partial
+                else '制表数据已保存，待核验位置表' if job.task == 'hall' and self.sequence.single_task == 'hall'
                 else '已完成，结果已自动保存'))
         else:
             point_pause = getattr(job,'checkpoint_pause',False)

@@ -13,7 +13,7 @@ from prod_position_lut import (alignment_stroke, ensure_lut_table, recorded_lut_
                                recorded_review_options)
 from prod_position_protocol import extract_current_comp_groups, valid_elec_lut
 
-STAGE_SOURCES = {'phase_hall': ('hall',), 'elec_alignment': ('hall', 'phase_hall'),
+STAGE_SOURCES = {'phase_comp': ('phase_hall',), 'phase_hall': ('hall',), 'elec_alignment': ('hall', 'phase_hall'),
                  'thrust_scan': ('elec_alignment',)}
 GROUP_KEYS = {'hall': 'position_lut_group10', 'phase_hall': 'current_comp_groups2_5',
               'elec_alignment': 'elec_kb_group9'}
@@ -96,7 +96,7 @@ def _verify_lut(can, table, zero, flash, node, *, read_only=False):
     if read_only and (not reused or info.get('zero_rad') != table['zero_rad']
                       or current.get('from_flash') != 1
                       or current.get('zero_rad') != table['zero_rad']):
-        raise ValueError('实验 2 续测时组 7 零点或组 10 位置表与原记录不符，已暂停，未改写板端')
+        raise ValueError('组 7 零点或组 10 位置表与原记录不符，已暂停，未改写板端')
     if not reused:
         if flash is None:
             written = can.save_position_table(table, verify_zero=True)
@@ -232,10 +232,12 @@ def _verify_angle_lut(can, table, flash, node, limit):
 
 
 def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=None, progress=None,
-                 read_only_position=False):
+                 read_only_position=False, standalone_hall=False):
     """A successful receipt is bound to the current workpiece, board and source run."""
     progress = {} if progress is None else progress
     simulated = simulated_flash is not None
+    if standalone_hall and task != 'phase_hall':
+        raise ValueError('单独实验 1 仅允许下发位置表')
     if read_only_position and (task != 'phase_hall' or simulated):
         raise ValueError('只读位置核对仅适用于实机实验 2 续测')
     node = recipe['motor_id']
@@ -253,11 +255,15 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
     if not simulated:
         can.disable_and_verify(limit_A=limit)
     receipt = dict(common, verified=True, stage=task)
+    if standalone_hall:
+        receipt['standalone_hall'] = True
     if task in ('phase_hall', 'elec_alignment'):
         progress['hall'] = None
         hall = records['hall']['result']
         folder = session.folder / records['hall']['folder'] if records['hall'].get('folder') else None
         medium = recipe['profile'] == 'medium'
+        if standalone_hall and not simulated and not hall.get('hall_quality_valid'):
+            raise ValueError('实验 1 未通过霍尔制表质量检查，禁止下发位置表')
         if has_limited_hall(hall, recipe):
             if folder is None:
                 raise ValueError('局部组 10 表缺少本工件的原始数据目录')
@@ -266,12 +272,13 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
                 receipt.update(alignment_range=table['alignment_range'], profile=recipe['profile'])
         else:
             table = board_hall_table(hall)
-        if read_only_position:
+        if read_only_position or (standalone_hall and not simulated):
             from prod_board_position import HALL_READ_RETRIES
             try:
                 check_hall_normalization(can, hall, retries=HALL_READ_RETRIES)
             except TimeoutError as exc:
-                raise TimeoutError('实验 2 续测前组 6 回读超时，请核对 CAN 通信后点击实验 2 的“继续”') from exc
+                experiment = '实验 1' if standalone_hall else '实验 2'
+                raise TimeoutError(f'组 6 回读超时，请核对 CAN 通信后点击{experiment}的“继续”') from exc
         elif not simulated and (medium or table.get('alignment_range')):
             check_hall_normalization(can, hall)
         if medium:
@@ -294,17 +301,20 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
             actual = cos.verify_cos(can, target, simulated_flash, node, read_only=read_only_position)
             if read_only_position and (not actual.get('verified') or not actual.get('reused')
                                        or not cos.matches(target, actual)):
-                raise ValueError('实验 2 续测时组 13 与原记录不符，已暂停')
+                raise ValueError('组 13 与原记录不符，已暂停')
             receipt[cos.KEY] = dict(actual, **common, source_started=records['hall']['started'],
                                     datum=table['datum'], group10_crc32=table['crc32'])
             progress['cos'] = ('✓ COS 整表回读一致', f"31 点，CRC32=0x{actual['crc32']:08X}")
         if read_only_position:
             receipt['position_read_only'] = True
-    if task == 'elec_alignment':
+    if task in ('elec_alignment', 'phase_comp'):
         progress['phase_hall'] = None
         phase = records['phase_hall']['result']
+        if task == 'phase_comp' and (not records['phase_hall'].get('standalone')
+                                     or phase.get('state') != 'completed' or phase.get('stop_errors')):
+            raise ValueError('实验 2 单独测量未安全完成，不能下发电流补偿')
+        groups, details = extract_current_comp_groups(phase)
         if simulated:
-            groups, details = extract_current_comp_groups(phase)
             saved = simulated_flash.get(('groups2_5_comp', node), {})
             old_groups = saved.get('groups', {}) if saved.get('verified') else {}
             expected = {g: list(groups[g]) for g in (2, 3, 4, 5)}
@@ -313,7 +323,9 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
             simulated_flash[('groups2_5_comp', node)] = comp
         else:
             comp = can.save_current_compensation(phase, limit_A=limit, reuse_matching=True)
-            if comp.get('verified') is not True:
+            actual = comp.get('groups') or {}
+            if (comp.get('verified') is not True or
+                    any(list(groups[g]) != actual.get(g, actual.get(str(g))) for g in (2, 3, 4, 5))):
                 raise ValueError('组 2～5 电流补偿尚未通过独立回读')
         receipt['current_comp_groups2_5'] = comp
         progress['phase_hall'] = ('✓ Flash 回读一致', '已核对组 2～5 的四组九点电流补偿')
@@ -338,17 +350,29 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
     return dict(receipt, timestamp=now)
 
 
-def save_stage_receipt(session, receipt):
+def save_stage_receipt(session, receipt, *, preserve_hall=False):
     from prod_report import SUMMARY_DIR, save_json
     path = session.folder/SUMMARY_DIR/'参数下发Flash校验.json'
     previous = {}
-    if receipt['stage'] != 'phase_hall' and path.is_file():
+    if (receipt['stage'] != 'phase_hall' or receipt.get('standalone_hall')) and path.is_file():
         try:
             saved = json.loads(path.read_text('utf-8-sig'))
             if isinstance(saved, dict):
                 previous = saved
         except (json.JSONDecodeError, UnicodeDecodeError):
             pass  # Prior evidence is optional. Only store freshly verified groups in this case.
+    if receipt.get('standalone_hall'):
+        # Keep other stages' original evidence and timestamps in the summary.
+        # Never treat them as groups read or authorized by this position check.
+        receipt = dict(receipt)
+        for source in ('phase_hall', 'elec_alignment'):
+            key = GROUP_KEYS[source]
+            item = previous.get(key) or {}
+            record = session.data['measurements'].get(source) or {}
+            if (isinstance(item, dict) and item.get('verified') and item.get('source_started')
+                    and record.get('state') == 'completed' and item['source_started'] == record.get('started')
+                    and all(item.get(k) == receipt.get(k) for k in ('serial', 'node', 'simulated'))):
+                receipt[key] = item
     if receipt['stage'] == 'elec_alignment':
         old = previous.get('position_lut_group10') or {}
         current = receipt['position_lut_group10']
@@ -356,8 +380,12 @@ def save_stage_receipt(session, receipt):
         if (old.get('verified') is True and old.get('before_stage2_at')
                 and all(old.get(key) == current[key] for key in keys)):
             current['before_stage2_at'] = old['before_stage2_at']
-    if receipt['stage'] == 'thrust_scan':
-        for source in ('hall', 'phase_hall'):
+    if receipt['stage'] in ('thrust_scan', 'phase_comp'):
+        # Only the saved summary inherits older evidence. Never authorize a new
+        # measurement with an inherited receipt or rewrite the old COS proof.
+        if receipt['stage'] == 'phase_comp':
+            receipt = dict(receipt)
+        for source in (('hall', 'phase_hall') if receipt['stage'] == 'thrust_scan' else ('hall', 'elec_alignment')):
             key = GROUP_KEYS[source]
             item = previous.get(key) or {}
             source_record = session.data['measurements'].get(source) or {}
@@ -374,7 +402,7 @@ def save_stage_receipt(session, receipt):
                         for k in ('serial','node','simulated','source_started','datum'))
                 and previous_cos.get('group10_crc32') == receipt['position_lut_group10']['crc32']):
             receipt[cos.KEY] = previous_cos
-    if cos.KEY in receipt:
+    if cos.KEY in receipt and not preserve_hall and receipt['stage'] not in ('phase_comp', 'thrust_scan'):
         rec = session.data['measurements']['hall']
         if rec.get('folder'):
             save_json(session.folder/rec['folder']/cos.PROOF, receipt[cos.KEY])

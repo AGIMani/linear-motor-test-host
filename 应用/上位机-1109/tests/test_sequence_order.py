@@ -31,7 +31,21 @@ class SequenceOrderTests(unittest.TestCase):
         for task in ORDER:
             flow = SequenceController()
             flow.start_single(task)
-            self.assertEqual(flow.finish(task,'completed',token=flow.begin_task()), 'completed')
+            action = flow.finish(task, 'completed', token=flow.begin_task())
+            if task == 'hall':
+                self.assertEqual(action, 'verify_hall')
+                self.assertTrue(flow.single_hall_pending)
+                self.assertEqual(flow.current, 'hall')
+                self.assertEqual(flow.states['hall'], 'active')
+                action = flow.finish_hall_check()
+            elif task == 'phase_hall':
+                self.assertEqual(action, 'verify_comp')
+                self.assertTrue(flow.single_phase_pending)
+                self.assertEqual(flow.stage_task, 'phase_comp')
+                with self.assertRaises(RuntimeError):
+                    flow.begin_task()
+                action = flow.finish_single_check(task)
+            self.assertEqual(action, 'completed')
             self.assertEqual([key for key,value in flow.states.items() if value == 'done'], [task])
 
     def test_continue_requires_previous_nodes(self):

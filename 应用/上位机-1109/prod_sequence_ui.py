@@ -380,8 +380,8 @@ class SequencePanel(AutoZeroPreparation):
         widget, label = self.sequence_checks[task][index]
         if task == 'hall' and index == 3:
             # A completed capture alone does not prove readback or a new board measurement.
-            if self.sequence.single_task:
-                widget.configure(text='实验 1 后可手动下发并回读位置表', fg=COLORS['pending'])
+            if self.sequence.single_task not in (None, 'hall'):
+                widget.configure(text='位置表按实验 1 的下发与回读记录核对', fg=COLORS['pending'])
                 return
             entry = getattr(self, 'sequence_elec_flash', None)
             if ok and not (entry and entry[1].get('stage') == 'phase_hall'):
@@ -397,11 +397,13 @@ class SequencePanel(AutoZeroPreparation):
         elif self.sequence.single_task == task:
             label = {
                 ('phase_hall', 0): '单独测量电流对霍尔影响',
-                ('phase_hall', 2): '工件零点就绪，使用当前板端位置参数',
-                ('elec_alignment', 1): '工件零点就绪，使用当前板端霍尔参数',
-                ('thrust_scan', 1): '工件零点就绪，按四个固定电角度测量',
+                ('phase_hall', 2): '测量后下发并回读组 2～5',
+                ('elec_alignment', 1): ('核对组 10、13 和组 2～5' if self._profile_key() == 'medium' else '核对组 10 和组 2～5'),
+                ('thrust_scan', 1): '核对电角度 K/B（组 9）',
                 ('thrust', 0): '独立测量',
             }.get((task, index), label)
+        if task == self.sequence.single_task == 'phase_hall' and index == 2:
+            ok = ok and self._sequence_stage_params_ready('phase_comp')
         if task == 'elec_alignment' and index == 1 and uses_scoped_alignment(task, getattr(self, 'session', None)):
             label = ('组 10、13 和组 2～5 已回读' if self._profile_key()=='medium'
                      else '回折前区间的组 10 位置表与组 2～5 电流补偿已回读')
@@ -670,8 +672,7 @@ class SequencePanel(AutoZeroPreparation):
             text=text)
         self._sequence_check('elec_alignment', 1,
                              self.sequence.states['elec_alignment'] == 'done' or (current and (
-                                 self.zero_ready if self.sequence.single_task == 'elec_alignment'
-                                 else self._sequence_stage_params_ready('elec_alignment'))))
+                                 self._sequence_stage_params_ready('elec_alignment'))))
 
     def _sequence_alignment_controls_ready(self):
         # Retain standalone operation only in simulation. Every real action must
@@ -1340,10 +1341,17 @@ class SequencePanel(AutoZeroPreparation):
                         and (result.get('force_retest_angles') or (result.get('current_retest') or {}).get('pending'))):
                     self.remeasure_experiment(task, current_only=True)
                     return
+            folder = self.session.folder if self.session is not None else self._existing_serial_folder(recipe['serial'])
+            session = Workpiece.load(folder, refresh=False) if folder else None
+            saved_run = self._sequence_saved_run(session, recipe, task)
+            pending_hall = bool(task == 'hall' and saved_run and saved_run.get('single_task') == 'hall'
+                                and saved_run.get('single_hall_pending'))
+            pending_comp = bool(task == 'phase_hall' and saved_run and saved_run.get('single_task') == task
+                                and saved_run.get('single_phase_pending'))
             saved = getattr(self, 'saved_result_views', {}).get(task)
             # A completed view may still show the preceding workpiece run
             # while experiment 2 of this run is waiting for validation.
-            if saved and saved.get('completed') and task != 'phase_hall':
+            if saved and saved.get('completed') and task != 'phase_hall' and not pending_hall:
                 # A historical view must never redirect the active record or
                 # resume a different-specification capture in its category.
                 from prod_continue import _core
@@ -1351,9 +1359,6 @@ class SequencePanel(AutoZeroPreparation):
                     self.show_page(task)
                     self.sequence_status.set(TASKS[task]+'已完成，正在显示匹配的原结果；如需重测，请点击“单独测量”。')
                     return
-            folder = self.session.folder if self.session is not None else self._existing_serial_folder(recipe['serial'])
-            session = Workpiece.load(folder, refresh=False) if folder else None
-            saved_run = self._sequence_saved_run(session, recipe, task)
             single = bool(saved_run and saved_run.get('single_task') == task)
             if saved_run is None and session is not None:
                 # Another experiment can replace the shared flow file while this single run is paused.
@@ -1403,6 +1408,21 @@ class SequencePanel(AutoZeroPreparation):
                     record = session.data['measurements'][key]
                     result_file = session.folder/record['folder']/'结果.json'
                     record['result'] = json.loads(result_file.read_text(encoding='utf-8-sig'))
+            if pending_hall:
+                from prod_phase_resume import hall_source
+                rec = session.data['measurements'].get('hall') or {}
+                if ('hall' not in completed or not rec.get('standalone') or not rec.get('started')
+                        or hall_source(rec) != saved_run.get('hall_source')):
+                    raise ValueError('待复测的位置表与本轮实验 1 记录不符，已暂停')
+                completed.remove('hall')
+            if pending_comp:
+                from prod_phase_resume import phase_comp_source
+                rec = session.data['measurements'].get(task) or {}
+                if (task not in completed or not rec.get('standalone') or not rec.get('started')
+                        or phase_comp_source(rec) != saved_run.get('phase_comp_source')):
+                    raise ValueError('待核对的电流补偿与本轮实验 2 记录不符，已暂停')
+                completed.remove(task)
+                plan['resume'] = False
             self.session = session
             if session is not None: self._show_saved_measurements()
             if task in completed:
@@ -1416,9 +1436,9 @@ class SequencePanel(AutoZeroPreparation):
             if not self.workpiece_ready.get(): raise ValueError('请先在设备与工件页确认当前工件装夹、行程和方向')
             if not self.bench_connected():
                 return self._sequence_inline_notice('台架三设备当前未连接，请在“设备与工件”连接后继续。')
-            if task != 'hall' or plan['resume']:
+            if task != 'hall' or plan['resume'] or pending_hall:
                 if not self.zero_ready: raise ValueError('请先恢复原工件零点，再继续测量；不要重新设零后混合数据')
-                if plan['resume']:
+                if plan['resume'] or pending_hall or pending_comp:
                     reference = self.positioning.reference_mm if self.simulate else self.bench.reference_mm
                     axis = self.positioning.axis_sign if self.simulate else self.bench.axis_sign
                     if session.origin_for(task) != dict(reference_mm=reference, axis_sign=axis):
@@ -1447,14 +1467,21 @@ class SequencePanel(AutoZeroPreparation):
             self.sequence_flash_error = ''
             self.sequence_elec_flash = None; self.sequence_elec_flash_error = ''
             self.sequence_gate_reported = ''; self.sequence_manual_folder = None
-            if single: self.sequence.start_single(task, completed=completed)
-            else: self.sequence.continue_at(task, completed=completed)
+            if single:
+                self.sequence.start_single(task, completed=completed)
+                self.sequence.pending_single_check = task if pending_hall or pending_comp else None
+            else:
+                self.sequence.continue_at(task, completed=completed)
             for key, checks in self.sequence_checks.items():
                 for index in range(len(checks)):
                     self._sequence_check(key, index, key in completed, '原记录已完成' if key in completed else '')
             self.sequence_due = time.monotonic()
             self.sequence_status.set(('仅继续本项，完成后停止：' if single else '已保留完成记录，准备继续')+
                                      TASKS[task]+'；确认供电与装夹后检查本项固件。')
+            if pending_hall:
+                self.sequence_status.set('实验 1 制表已完成，继续位置表核验和全行程复测')
+            if pending_comp:
+                self.sequence_status.set('实验 2 已采完，继续核对组 2～5')
             if task == 'phase_hall' and plan['resume']:
                 step, total = plan['next_position'], plan['positions']
                 detail = (f'已保留 {step-1} 个完整位置，核对通过后从第 {step}/{total} 个位置继续'
@@ -1506,6 +1533,17 @@ class SequencePanel(AutoZeroPreparation):
             detail = ('本项旧数据会在实际开始测量时归档到“重要数据汇总/历史”。\n' if existing else
                       '电角度标定完成后将自动写入并回读 K、B。\n' if task == 'elec_alignment' else
                       '本项尚未测量，将按当前参数单独开始。\n')
+            if task == 'hall':
+                from prod_board_position import position_step_text
+                detail += position_step_text(recipe['profile'] == 'medium', self.simulate, single=True) + '。\n'
+            elif task == 'phase_hall':
+                detail += '采集完成后将自动下发并回读组 2～5。\n'
+            elif task == 'elec_alignment':
+                detail += ('开始前核对组 10、13 和组 2～5，必要时自动全行程复测。\n'
+                           if recipe['profile'] == 'medium' else '开始前核对组 10 和组 2～5。\n')
+                detail += '标定完成后会写入并回读组 9。\n'
+            elif task == 'thrust_scan':
+                detail += '开始前按实验 3 结果核对组 9 电角度 K/B。\n'
             changes = plan.get('recipe_changes', ())
             if changes:
                 detail += ('\n本次参数与原记录不同：\n'+'\n'.join(changes)+
@@ -1548,7 +1586,10 @@ class SequencePanel(AutoZeroPreparation):
                     self._sequence_check(key, index, key != task and key in completed,
                                          '原记录已完成' if key != task and key in completed else '')
             self.sequence_due = time.monotonic()
-            self.sequence_status.set(('峰值补测 · ' if current_only else '仅测量')+TASKS[task]+'；运行许可与检查通过后开始，完成后停止，其他结果保留。')
+            if task == 'hall':
+                self.sequence_status.set('实验 1 单独测量 · ' + position_step_text(recipe['profile'] == 'medium', self.simulate, single=True))
+            else:
+                self.sequence_status.set(('峰值补测 · ' if current_only else '仅测量')+TASKS[task]+'；运行许可与检查通过后开始，完成后停止，其他结果保留。')
             self.show_page(task)
             self._sequence_save_state(); self._sequence_render()
         except Exception as exc:
@@ -1583,6 +1624,12 @@ class SequencePanel(AutoZeroPreparation):
         record = self.session.data['measurements'].get(task, {}) if self.session else {}
         self.sequence_resume = (self.sequence_remeasure_pending != task
                                 and record.get('state') in ('failed', 'stopped'))
+        if self.sequence.single_hall_pending:
+            if record.get('state') != 'completed' or not record.get('standalone') or not self.zero_ready:
+                raise ValueError('请核对实验 1 制表记录并恢复原零点，再点击实验 1 的“继续”')
+        if self.sequence.single_phase_pending:
+            if record.get('state') != 'completed' or not record.get('standalone') or not self.zero_ready:
+                raise ValueError('请先核对实验 2 采集记录并恢复原零点')
         if task == 'phase_hall' and not self.sequence.single_task:
             self.sequence_restore_task = task if self.sequence_resume else 'hall'
             if not self.zero_ready:
@@ -1605,6 +1652,10 @@ class SequencePanel(AutoZeroPreparation):
         self.sequence_due = time.monotonic()
         self.sequence_status.set(('仅继续本项：' if self.sequence.single_task else '继续原流程：')+
                                  TASKS[task]+'；检查通过后'+('从断点继续。' if self.sequence_resume else '开始本项。'))
+        if self.sequence.single_hall_pending:
+            self.sequence_status.set('实验 1 制表已完成，继续位置表核验和全行程复测')
+        if self.sequence.single_phase_pending:
+            self.sequence_status.set('实验 2 已采完，继续核对组 2～5')
         self.show_page(task)
         self._sequence_save_state(); self._sequence_render()
 
@@ -1753,17 +1804,22 @@ class SequencePanel(AutoZeroPreparation):
         if task == 'thrust_scan':
             from prod_vector_scan import vector_scan_config
             vector_scan_config(recipe, self.config_data['bench'], task=task)
-        keys = {'phase_hall': ('lut',), 'elec_alignment': ('lut', 'comp'), 'thrust_scan': ('kb',)}[task]
+        keys = {'phase_comp': ('comp',), 'phase_hall': ('lut',), 'elec_alignment': ('lut', 'comp'), 'thrust_scan': ('kb',)}[task]
         names = {'lut': '组10 霍尔位置查表', 'comp': '组2～5 电流补偿', 'kb': '组9 电角度 K/B'}
         if task in ('phase_hall','elec_alignment') and recipe['profile']=='medium':
             keys = ('lut','cos') + keys[1:]
             names['cos'] = '组 13 位置 COS'
+        single_hall = self.sequence.single_hall_pending and task == 'phase_hall'
         read_only = False
         if task == 'phase_hall' and not self.simulate:
             from prod_phase_resume import position_readback_done
             read_only = getattr(self, 'sequence_resume', False) or position_readback_done(session)
         stage_label = '实验 1 后 · ' if task == 'phase_hall' else ''
-        if read_only:
+        if single_hall:
+            stage_label = '实验 1 单独测量 · '
+        elif task == 'phase_comp':
+            stage_label = '实验 2 单独测量 · '
+        elif read_only:
             stage_label = '实验 2 续测前 · '
         action_text = '正在只读核对组 6、7 及' if read_only else '正在下发或复核'
         message = stage_label + action_text + '、'.join(names[key] for key in keys) + '…'
@@ -1779,18 +1835,20 @@ class SequencePanel(AutoZeroPreparation):
 
         progress = {}
         def action():
-            if read_only:
+            if task == 'phase_comp' and not self.simulate:
+                self.bench.verify_standstill()
+            if read_only or (single_hall and not self.simulate):
                 from prod_phase_resume import check_origin, check_phase_source
                 if getattr(self, 'sequence_resume', False):
                     check_phase_source(session)
                 check_origin(session, recipe, self.bench)
             return verify_stage(task, session, recipe, can=self.can, simulated_flash=flash,
                                 zero_receipt=self.zero_flash_receipt, progress=progress,
-                                read_only_position=read_only)
+                                read_only_position=read_only, standalone_hall=single_hall)
 
         def done(receipt, error):
-            if (self.closing or self.destroyed or not self.sequence.active or self.sequence.current != task
-                    or scope != self._sequence_stage_flash_scope(task)):
+            if (self.closing or self.destroyed or not self.sequence.active or self.sequence.stage_task != task
+                    or self.sequence.single_hall_pending != single_hall or scope != self._sequence_stage_flash_scope(task)):
                 return
             if error:
                 try:
@@ -1801,7 +1859,7 @@ class SequencePanel(AutoZeroPreparation):
                     error = str(error) + '；保存回读记录失败：' + str(exc)
             else:
                 try:
-                    save_stage_receipt(session, receipt)
+                    save_stage_receipt(session, receipt, preserve_hall=self.sequence.single_task == 'elec_alignment')
                     self._remember_cos(receipt)
                     session.write_html()
                 except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -1821,6 +1879,8 @@ class SequencePanel(AutoZeroPreparation):
                 message += f'，实际测量范围 {start:g} 至 {end:g} mm'
             if task == 'phase_hall':
                 self._sequence_check('hall', 3, True)
+            elif task == 'phase_comp':
+                self._sequence_check('phase_hall', 2, True, message)
             else:
                 self._sequence_check(task, 1, True, message)
             self.sequence_status.set(message)
@@ -1848,7 +1908,7 @@ class SequencePanel(AutoZeroPreparation):
                 self._sequence_fail(getattr(self, '_fault_reason', '') or '上次停止状态待复核，可点击当前实验的“继续”复核。', popup=False)
                 return
             independent = flow.single_task == task
-            prior, reason = (True, '') if independent else self._sequence_prior_ready(task)
+            prior, reason = (True, '') if independent and task in ('hall', 'phase_hall') else self._sequence_prior_ready(task)
             if task == 'phase_hall':
                 self._sequence_check(task, 0, prior, '' if prior else reason)
                 if not independent:
@@ -1892,6 +1952,51 @@ class SequencePanel(AutoZeroPreparation):
             if not self.workpiece_ready.get() or not self.sequence_power.get():
                 self._sequence_fail('工件装夹或运行许可已改变，请重新核对后继续')
                 return
+            if flow.single_phase_pending:
+                position = self.positioning if self.simulate else self.bench
+                if (not self.zero_ready or not self.motor_connected() or not self.bench_connected()
+                        or self.session.origin_for(task) != dict(reference_mm=position.reference_mm, axis_sign=position.axis_sign)):
+                    self._sequence_fail('实验 2 下发前请恢复原零点并确认台架和电机连接')
+                    return
+                stage = flow.stage_task
+                if not self._sequence_stage_params_ready(stage):
+                    self._sequence_prepare_stage_flash(stage)
+                    return
+                receipt = self.sequence_elec_flash[1]
+                comp = receipt.get('current_comp_groups2_5') or {}
+                record = self.session.data['measurements'][task]
+                if (receipt.get('stage') != stage or comp.get('verified') is not True
+                        or comp.get('source_started') != record.get('started')
+                        or comp.get('serial') != self.recipe()['serial'] or comp.get('node') != self.recipe()['motor_id']):
+                    raise ValueError('组 2～5 回读与本轮实验 2 记录不符，已暂停')
+                flow.finish_single_check(task)
+                self._sequence_check(task, 2, True)
+                message = ('【模拟】' if self.simulate else '') + '实验 2 单独测量已完成，组 2～5 四组九点表回读一致'
+                self.sequence_status.set(message)
+                self.notify(message)
+                self._sequence_save_state()
+                self._sequence_render()
+                return
+            if flow.single_hall_pending:
+                # No automatic zero reset or acquisition restart after table generation.
+                if not self.zero_ready or not self.motor_connected() or not self.bench_connected():
+                    self._sequence_fail('实验 1 复测前请恢复原零点并确认台架和电机连接')
+                    return
+                stage = flow.stage_task
+                if not self._sequence_stage_params_ready(stage):
+                    self._sequence_prepare_stage_flash(stage)
+                    return
+                if self._position_checkpoint(stage):
+                    return
+                if not self.simulate and not self.sequence_elec_flash[1].get('board_checked'):
+                    raise ValueError('未通过板端全行程复测，实验 1 已暂停')
+                flow.finish_hall_check()
+                self._sequence_check('hall', 3, True)
+                self.sequence_status.set('实验 1 单独测量已完成 · ' + (
+                    '模拟位置表回读一致，未进行实机复测' if self.simulate else '位置表回读一致，全行程复测已通过并保存'))
+                self._sequence_save_state()
+                self._sequence_render()
+                return
             if task == 'hall' and independent and getattr(self,'board_only_generation',None)==self.sequence_generation:
                 self._position_checkpoint(task,only=True)
                 return
@@ -1923,8 +2028,8 @@ class SequencePanel(AutoZeroPreparation):
                     if self.sequence_flash_error:
                         self._sequence_prepare_hall_flash()
                     return
-            if independent and task in STAGE_SOURCES and not uses_scoped_alignment(task, getattr(self, 'session', None)):
-                self._sequence_check(task, 2 if task == 'phase_hall' else 1, self.zero_ready)
+            if independent and task == 'phase_hall':
+                self._sequence_check(task, 2, False)
             elif task in STAGE_SOURCES:
                 if not self.zero_ready:
                     self._sequence_wait('等待当前工件零点恢复，核对 Flash 后开始实验。')
@@ -1941,7 +2046,7 @@ class SequencePanel(AutoZeroPreparation):
                 self._sequence_wait('等待工件装夹确认与原工件零点恢复。'); return
             if not self.sequence_power.get():
                 self._sequence_wait('检查点已通过；请确认功率电源已接通且机构可以开始实验。'); return
-            if not independent and task in ('phase_hall','elec_alignment') and self._position_checkpoint(task):
+            if (task == 'elec_alignment' or (task == 'phase_hall' and not independent)) and self._position_checkpoint(task):
                 return
             if time.monotonic() >= self.sequence_due:
                 self._sequence_launch(task)
@@ -2066,6 +2171,15 @@ class SequencePanel(AutoZeroPreparation):
             self.sequence_elec_flash = None
             self.sequence_elec_flash_started = False
         if action == 'ignore': return
+        if action in ('verify_hall', 'verify_comp'):
+            self.sequence_resume = False
+            self.sequence_remeasure_pending = None
+            self._sequence_invalidate_firmware_check()
+            self.sequence_status.set('实验 1 单独测量 · 制表完成，准备自动下发并回读位置表'
+                                     if action == 'verify_hall' else '实验 2 单独测量 · 采集完成，准备自动下发并回读组 2～5')
+            self._sequence_save_state()
+            self._sequence_render()
+            return
         if action in ('start_next', 'manual'):
             self._sequence_invalidate_firmware_check()
             self.sequence_remeasure_pending = (self.sequence.current
@@ -2133,10 +2247,13 @@ class SequencePanel(AutoZeroPreparation):
     def _sequence_save_state(self):
         if not self.session or self.sequence_recipe is None: return
         try:
-            from prod_phase_resume import hall_source
-            hall = self.session.data['measurements'].get('hall') if self.sequence.current == 'phase_hall' else None
+            from prod_phase_resume import hall_source, phase_comp_source
+            phase = self.session.data['measurements'].get('phase_hall') if self.sequence.single_phase_pending else None
+            hall = self.session.data['measurements'].get('hall') if self.sequence.stage_task == 'phase_hall' else None
             save_json(self.session.folder/'流程状态.json', dict(task_order=list(ORDER), states=self.sequence.states,
-                hall_source=hall_source(hall) if hall else None,
+                hall_source=hall_source(hall) if hall else None, single_hall_pending=self.sequence.single_hall_pending,
+                single_phase_pending=self.sequence.single_phase_pending,
+                phase_comp_source=phase_comp_source(phase) if phase else None,
                 phase=self.sequence.phase, current=self.sequence.current, retries=self.sequence.retries,
                 single_task=self.sequence.single_task, current_retest_only=self.sequence.single_current_retest,
                 remeasure_pending=self.sequence_remeasure_pending,

@@ -511,6 +511,8 @@ def workpiece_flash_rows(folder, info):
             f"过零主耦合中间直线 9 点：A→SIN K={_fmt(ka)} counts/A，B→COS K={_fmt(kb)} counts/A",
             comp['timestamp'],
         ))
+    elif (info.get('measurements', {}).get('phase_hall') or {}).get('standalone'):
+        rows.append(('电流补偿九点表（0x20E 组 2～5）', '○ 本轮回读尚未确认', '实验 2 单独测量后自动下发并核对四组九点表', '—'))
     else:
         rows.append(('电流补偿九点表（0x20E 组 2～5）', '○ 待实验 3 开始前下发', '一键流程中，电角度标定开始前写入电流补偿并回读核对', '—'))
 
@@ -545,6 +547,10 @@ def workpiece_flash_rows(folder, info):
             else:
                 status, detail = '✗ 表不一致', '组 13 与本轮组 10 或制表记录不符'
         resolved['cos'] = ('位置 COS 补偿表（组 13 · 0x0D）', status, detail, stamp)
+    if hall_rec.get('standalone'):
+        for key in ('lut', 'cos'):
+            if key in resolved and resolved[key][1] == '○ 待实验 1 后下发':
+                resolved[key] = (resolved[key][0], '○ 本轮尚未确认', '本次实验 1 暂无匹配的板端回读记录', '—')
     from prod_stage_flash import load_flash_observations, source_readback_matches
     for key, obs in load_flash_observations(folder).items():
         task = {'lut': 'hall', 'cos': 'hall', 'comp': 'phase_hall', 'kb': 'elec_alignment'}.get(key)
@@ -601,10 +607,12 @@ def refresh_local_flash_report(report, folder, info):
 
 def _flash_verification_html(folder, info, *, rows=None):
     rows = workpiece_flash_rows(folder, info) if rows is None else rows
-    step = board.position_step_text('cos' in rows, info.get('simulated'))
+    single = bool(((info.get('measurements') or {}).get('hall') or {}).get('standalone'))
+    mode = '单独测量' if single else '一键流程'
+    step = board.position_step_text('cos' in rows, info.get('simulated'), single=single)
     parts = [
         '<section id="board-flash"><h2>板端 Flash 参数下发与回读校验汇总</h2>',
-        f'<p>当前 V1.3.2（1218）一键流程 · <strong>实验 1 后</strong>　{step}。</p>',
+        f'<p>当前 V1.3.2（1221）{mode} · <strong>实验 1 后</strong>　{step}。</p>',
         '<table><thead><tr><th>参数项 / 0x20E 组号</th><th>下发与回读状态</th><th>写入与回读确认摘要</th><th>校验时间</th></tr></thead><tbody>',
     ]
     for name, status, detail, stamp in rows.values():
@@ -1437,7 +1445,9 @@ class Workpiece:
 
     def _save_measurement_change(self, task):
         try:
-            if task in ('hall', 'elec_alignment'):
+            # A standalone first experiment must not regenerate another
+            # measurement's derived results from the new force baseline.
+            if task == 'elec_alignment' or (task == 'hall' and not self.data['measurements']['hall'].get('standalone')):
                 self.refresh_vector_compensation()
         finally:
             # A failed/locked derived export must not lose the new acquisition

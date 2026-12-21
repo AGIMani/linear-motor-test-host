@@ -139,7 +139,8 @@ class BoardPositionPanel:
         rec=self.session.data['measurements']['hall']
         read=receipt[cos.KEY]
         if rec['started']==read['source_started']:
-            rec['result']['cos_readback']=read
+            if getattr(getattr(self, 'sequence', None), 'single_task', None) not in ('elec_alignment','thrust_scan'):
+                rec['result']['cos_readback']=read
             self._show_cos(rec['result']['position_cos_lut'],read)
 
     def save_workpiece_lut(self):
@@ -258,7 +259,13 @@ class BoardPositionPanel:
                                     or cos_read.get('crc32') != rec['result']['position_cos_lut']['crc32']))):
                 raise ValueError(groups+'的回读记录与当前工件或位置表不一致，已暂停')
             if receipt.get('board_checked'):
-                checked = board.measurement(rec['result'])
+                result = rec['result']
+                if task == 'elec_alignment' and self.sequence.single_task == task:
+                    proof = getattr(self, '_single_alignment_validation', None)
+                    if not proof or proof[0] is not receipt:
+                        raise ValueError('实验 3 前的复测记录与当前回读不符，已暂停')
+                    result = dict(result, board_validation=proof[1])
+                checked = board.measurement(result)
                 if not checked or checked['source_started'] != rec['started'] or not checked['effect_observed']:
                     raise ValueError('全行程复测记录与当前制表结果不一致，已暂停')
                 return False
@@ -272,16 +279,17 @@ class BoardPositionPanel:
         motion_authorized = bool(self.sequence_power.get())
         if not motion_authorized:
             raise ValueError('复测运行许可已撤销，已暂停')
-        if not self._sequence_firmware_permit_valid(task):
+        permit_task = 'hall' if self.sequence.single_hall_pending and task == 'phase_hall' else task
+        if not self._sequence_firmware_permit_valid(permit_task):
             return True
         if not only and task == 'phase_hall' and receipt.get('position_read_only'):
             from prod_phase_resume import passed_validation
             if not all(item.get('reused') is True for item in proofs):
-                raise ValueError('实验 2 续测必须重新读到一致的原位置表，已暂停')
+                raise ValueError('续测必须重新读到一致的原位置表，已暂停')
             if passed_validation(rec, recipe):
                 receipt.update(board_checked=True, board_reused=True)
                 self._sequence_check('hall', 3, True)
-                message = '实验 2 · 原零点和板端参数核对一致，复用本轮全行程复测结果'
+                message = '原零点和板端参数核对一致，复用本轮全行程复测结果'
                 self.sequence_status.set(message)
                 self.log(message)
                 return False
@@ -326,6 +334,23 @@ class BoardPositionPanel:
                 raise ValueError('制表来源改变，不能合并复测结果')
             result=rec['result']
             folder=job.folder.parent
+            if ctx['task'] == 'elec_alignment' and self.sequence.single_task == 'elec_alignment':
+                # The validation already has a separate raw capture and 实测结果.json.
+                # Keep experiment 1's saved validation and original plots intact.
+                if (job.state != 'completed' or job.cancel.is_set() or not self.sequence.active
+                        or self.sequence.stage_task != ctx['task'] or not self._sequence_stage_params_ready(ctx['task'])
+                        or self.fault_latched or not self.workpiece_ready.get() or not self.sequence_power.get()):
+                    raise ValueError(job.error or '实验 3 前复测中断或运行许可发生变化，已暂停')
+                checked = board.measurement(dict(result, board_validation=job.result))
+                if not checked or checked['source_started'] != rec['started'] or not checked['effect_observed']:
+                    raise ValueError('实验 3 前未验证有效位置补偿，请复核位置表和板端反馈')
+                receipt = self.sequence_elec_flash[1]
+                self._single_alignment_validation = (receipt, checked)
+                receipt.update(board_checked=True, validation_capture=job.folder.name)
+                self.show_page(ctx['task'])
+                self.sequence_status.set('实验 3 前全行程复测通过，实验 1 原结果已保留')
+                self._sequence_save_state()
+                return
             result.pop(board.CHECK,None)
             result.pop('board_check_error',None)
             good=job.state=='completed' and not job.cancel.is_set() and self.sequence.active
@@ -356,14 +381,22 @@ class BoardPositionPanel:
                 self.sequence.current=None
                 self.sequence_status.set('全行程复测已保存 · '+board.caption(result))
             else:
-                if self.sequence.current != ctx['task'] or not self._sequence_stage_params_ready(ctx['task']):
+                if self.sequence.stage_task != ctx['task'] or not self._sequence_stage_params_ready(ctx['task']):
                     raise ValueError('连接或标定来源已改变，需重新核对')
                 self.sequence_elec_flash[1]['board_checked']=True
                 if ctx['task'] == 'phase_hall':
                     self._sequence_check('hall', 3, True)
                 else:
                     self.show_page(ctx['task'])
-                status = '全行程复测通过，准备进入实验 2' if ctx['task']=='phase_hall' else '板端全行程复测通过'
+                status = '板端全行程复测通过'
+                if self.sequence.single_hall_pending:
+                    if self.fault_latched or not self.workpiece_ready.get() or not self.sequence_power.get():
+                        raise ValueError('装夹或运行许可发生变化，已暂停')
+                    self.sequence.finish_hall_check()
+                    status = '实验 1 单独测量已完成，位置表回读一致，全行程复测已通过并保存'
+                    self.notify(status)
+                elif ctx['task'] == 'phase_hall':
+                    status = '全行程复测通过，准备进入实验 2'
                 self.sequence_status.set(status+' · '+board.caption(result))
             self._sequence_save_state()
         except Exception as exc:

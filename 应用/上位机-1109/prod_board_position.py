@@ -1,4 +1,4 @@
-"""1218 板端位置复测。独立往返读取 TLM3/L1，支持中电机 HLP1/HLP2 同帧三路对比。"""
+"""1221 板端位置复测。独立往返读取 TLM3/L1，支持中电机 HLP1/HLP2 同帧三路对比。"""
 from datetime import datetime
 from pathlib import Path
 import json
@@ -15,12 +15,13 @@ BINS = (('all', '全行程'), ('outbound', '去程'), ('return', '回程'),
         ('transition', '融合区 14.2～15 mm'), ('end', '末段 ≥ 15 mm'))
 
 
-def position_step_text(medium, simulated):
+def position_step_text(medium, simulated, *, single=False):
     groups = '组 10 和组 13' if medium else '组 10'
     if simulated:
         return '模拟下发并回读' + groups
     verified = '两表回读一致' if medium else '回读一致'
-    return f'下发并回读{groups}，{verified}且安全检查通过后自动全行程复测，复测通过后自动进入实验 2'
+    last = '复测通过后结束本项，不启动实验 2' if single else '复测通过后自动进入实验 2'
+    return f'下发并回读{groups}，{verified}且安全检查通过后自动全行程复测，{last}'
 
 
 def applicable(result):

@@ -207,14 +207,15 @@ class SequenceUiOrderTests(unittest.TestCase):
             h.sequence_elec_flash[1]['board_checked'] = True
             self.assertTrue(text().startswith('✓ 实验 1 后'))
         h.sequence.single_task = 'hall'
-        self.assertIn('手动', text())
+        self.assertIn('自动全行程复测', text())
 
     def test_single_first_worker_does_not_launch_another_experiment(self):
         h=self.running_harness(single=True)
         with patch('prod_sequence_ui.result_ready',return_value=(True,'')):
             SequencePanel._sequence_finished(h,'hall','completed','',h.token,retryable=False)
-        self.assertEqual(h.sequence.phase,'completed')
-        self.assertIsNone(h.sequence.current)
+        self.assertEqual(h.sequence.phase,'waiting')
+        self.assertEqual(h.sequence.current,'hall')
+        self.assertTrue(h.sequence.single_hall_pending)
         self.assertEqual(h.sequence.states['phase_hall'],'pending')
         self.assertEqual(h.sequence.states['elec_alignment'],'pending')
         h._sequence_launch.assert_not_called()

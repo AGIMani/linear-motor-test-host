@@ -34,6 +34,7 @@ class SequenceController:
         self.current = None
         self.single_task = None
         self.single_current_retest = False
+        self.pending_single_check = None
         self.phase = 'idle'
         self.error = ''
         self._serial = 0
@@ -55,6 +56,7 @@ class SequenceController:
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
         self.current = self.single_task = self._attempt = None
         self.single_current_retest = False
+        self.pending_single_check = None
         self.phase, self.error = 'idle', ''
         return 'idle'
 
@@ -63,6 +65,7 @@ class SequenceController:
             raise RuntimeError('已有流程进行中，请先停止当前流程')
         self.single_task = None
         self.single_current_retest = False
+        self.pending_single_check = None
         self.states = dict.fromkeys(ORDER, 'pending')
         self.states[ORDER[0]] = 'active'
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
@@ -94,6 +97,7 @@ class SequenceController:
             raise ValueError('前序实验尚未全部完成并通过结果检查')
         self.single_task = None
         self.single_current_retest = False
+        self.pending_single_check = None
         self.states = {name: 'done' if name in done else 'pending' for name in ORDER}
         self.states[task] = 'active'
         self.retries = dict.fromkeys(AUTO_TASKS, 0)
@@ -124,6 +128,7 @@ class SequenceController:
         self.phase = 'waiting'
         self.single_task = task
         self.single_current_retest = current_only
+        self.pending_single_check = None
         return 'start_next'
 
     def cancel(self, reason='操作者停止流程'):
@@ -133,7 +138,7 @@ class SequenceController:
 
     def begin_task(self, task=None):
         task = self.current if task is None else task
-        if task != self.current or task not in AUTO_TASKS or self.phase not in ('waiting', 'retry'):
+        if self.pending_single_check or task != self.current or task not in AUTO_TASKS or self.phase not in ('waiting', 'retry'):
             raise RuntimeError('当前节点尚不能启动采集')
         self._serial += 1
         self._attempt = self._serial
@@ -152,6 +157,11 @@ class SequenceController:
                 self.phase = 'error'
                 self.error = str(error) or '测量已结束，但所需拟合结果或结果图不完整'
                 return 'error'
+            if task == self.single_task and task in ('hall', 'phase_hall'):
+                # Capture and verification belong to the same single experiment.
+                self.pending_single_check = task
+                self.phase, self.error = 'waiting', ''
+                return 'verify_hall' if task == 'hall' else 'verify_comp'
             return self._advance_after(task)
         self.error = str(error) or ('测量已中断' if state == 'stopped' else '测量失败，未提供具体原因')
         if not retryable:
@@ -164,6 +174,30 @@ class SequenceController:
         self.phase = 'error'
         self.error = f'已自动从断点续测 {self.max_retries} 次，仍无法完成：{self.error}'
         return 'error'
+
+    @property
+    def single_hall_pending(self):
+        return self.pending_single_check == 'hall'
+
+    @property
+    def single_phase_pending(self):
+        return self.pending_single_check == 'phase_hall'
+
+    @property
+    def stage_task(self):
+        if self.single_phase_pending:
+            return 'phase_comp'
+        return 'phase_hall' if self.single_hall_pending else self.current
+
+    def finish_single_check(self, task):
+        if (task not in ('hall', 'phase_hall') or self.current != task or self.single_task != task
+                or self.pending_single_check != task or self.phase != 'waiting'):
+            raise RuntimeError('当前没有等待完成的单项回读或复测')
+        self.pending_single_check = None
+        return self._advance_after(task)
+
+    def finish_hall_check(self):
+        return self.finish_single_check('hall')
 
     def retry_current(self, restart=False):
         """Accept explicit recovery after a pause or error; never start hardware."""

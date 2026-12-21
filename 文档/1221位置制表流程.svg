@@ -1,11 +1,11 @@
 <svg width="1200" height="1510" viewBox="0 0 1200 1510" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
-<title id="title">上位机 1218 · 位置补偿表与板端复测</title>
-<desc id="desc">大、小电机全行程复核。中电机严格检查 0 至 14.2 毫米，再验证组 10 融合入口和独立组 13。组 10 按磁栅行程检查往返覆盖，大电机 19 mm、中电机 15 mm、小电机 12 mm。实验 1 后三种电机按规格核对位置表。回读一致且安全检查通过后自动全行程复测，复测通过后自动进入实验 2，异常暂停。</desc>
+<title id="title">上位机 1221 · 位置补偿表与板端复测</title>
+<desc id="desc">大、小电机全行程复核。中电机严格检查 0 至 14.2 毫米，再验证组 10 融合入口和独立组 13。组 10 按磁栅行程检查往返覆盖，大电机 19 mm、中电机 15 mm、小电机 12 mm。实验 1 后三种电机按规格核对位置表。回读一致且安全检查通过后自动全行程复测，复测通过后，一键流程进入实验 2，单独测量结束。异常时暂停。</desc>
 <g font-family="Microsoft YaHei,Microsoft YaHei UI,sans-serif" font-weight="400">
 <rect x="0" y="0" width="1200" height="1510" rx="0" fill="white" stroke="none" stroke-width="2"/>
 <rect x="14" y="14" width="1172" height="132" rx="19" fill="#122F4A" stroke="none" stroke-width="2"/>
 <rect x="47" y="45" width="126" height="66" rx="11" fill="#285479" stroke="none" stroke-width="2"/>
-<text x="110" y="89" font-size="32" font-weight="700" fill="white" text-anchor="middle">1218</text>
+<text x="110" y="89" font-size="32" font-weight="700" fill="white" text-anchor="middle">1221</text>
 <text x="210" y="68" font-size="34" font-weight="700" fill="white" text-anchor="start">实验 1　全行程往返采集</text>
 <text x="210" y="112" font-size="25" font-weight="400" fill="#DEEFFD" text-anchor="start">同步记录磁栅位置、原始霍尔位置和 SIN、COS 原始 ADC</text>
 <path d="M301 146v35m-8 -8l8 8 8 -8" fill="none" stroke="#1F56A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
@@ -85,6 +85,6 @@
 <text x="600" y="1342" font-size="29" font-weight="700" fill="#006E61" text-anchor="middle">三种电机　自动全行程复测</text>
 <text x="600" y="1384" font-size="23" font-weight="400" fill="#183754" text-anchor="middle">回读一致后核对固件、连接、零点、运行许可和输出状态。通过后自动往返一次，无需确认。</text>
 <text x="600" y="1422" font-size="23" font-weight="400" fill="#183754" text-anchor="middle">同帧对比补偿前后位置误差，分别以同步磁栅为准。中电机支持扩展遥测时另列仅组 10 结果。</text>
-<text x="600" y="1467" font-size="25" font-weight="700" fill="#006E61" text-anchor="middle">复测通过并保存后，自动进入实验 2。校验失败或复测中断则暂停。</text>
+<text x="600" y="1467" font-size="25" font-weight="700" fill="#006E61" text-anchor="middle">复测通过后，一键流程进入实验 2，单独测量结束。异常时暂停。</text>
 </g>
 </svg>
