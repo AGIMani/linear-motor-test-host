@@ -17,6 +17,13 @@ class ProtocolError(RuntimeError):
     pass
 
 
+class ModbusReadTimeout(ProtocolError):
+    """An incomplete serial reply, distinct from CRC and device errors."""
+    def __init__(self, message, received):
+        super().__init__(message)
+        self.received = bytes(received)
+
+
 class HistoryOverflow(RuntimeError):
     """The consumer fell behind the 20000-sample history; this is real data loss."""
 
@@ -238,7 +245,8 @@ class BenchService:
             # that distinguishes a noisy line from a silent USB adapter.
             sink.extend(data)
         if len(data) != size:
-            raise ProtocolError(f"Modbus timeout: {len(data)}/{size} bytes")
+            raise ModbusReadTimeout(f"Modbus timeout: {len(data)}/{size} bytes",
+                                    sink if sink is not None else data)
         return bytes(data)
 
     @staticmethod
@@ -285,7 +293,7 @@ class BenchService:
     def _timed_sensor_reads(self):
         return getattr(self, '_position_trigger', None) is not None or getattr(self, '_vector_sampling', False)
 
-    def _exchange(self, port, e, request, read_count=None):
+    def _exchange(self, port, e, request, read_count=None, *, until=None, read_until=None, before_retry=None):
         """One serialized request/response; failures keep the exact bytes seen."""
         self._transaction_clock.last = None
         received = bytearray()
@@ -296,10 +304,18 @@ class BenchService:
             raise ProtocolError("RS485 已停止")
         try:
             port.reset_input_buffer()
+            if before_retry is not None and not before_retry():
+                raise ProtocolError("已停止或剩余时限不足，取消测力单位重读")
             request_mono_s, request_host_s = time.monotonic(), time.time()
+            if until is not None and request_mono_s >= until:
+                raise ProtocolError("测力单位读取时限已到")
             port.write(request)
             port.flush()
-            deadline = time.monotonic() + .25
+            deadline = time.monotonic() + .25 if until is None else until
+            if read_until is not None:
+                # A serial read can finish just past the first attempt's cutoff.
+                # A complete CRC-checked frame within the overall budget is valid.
+                deadline = min(deadline, read_until)
             head = self._read_exact(port, 3, deadline, received)
             if head[1] & 0x80:
                 frame = head + self._read_exact(port, 2, deadline, received)
@@ -312,6 +328,8 @@ class BenchService:
             # Stamp receipt before CRC/decoding and diagnostics-lock overhead.
             # These remain host estimates, not device sampling timestamps.
             receive_mono_s, receive_host_s = time.monotonic(), time.time()
+            if until is not None and receive_mono_s > until:
+                raise ProtocolError("测力单位回包超过读取时限")
             if len(frame) < 5 or crc16(frame[:-2]) != int.from_bytes(frame[-2:], "little"):
                 raise ProtocolError("回复 CRC 错误")
             if frame[0] != e.address:

@@ -556,7 +556,7 @@ class FeedbackTests(unittest.TestCase):
         self.recipe=dict(profile='medium',motor_id=5,serial='M1',start_mm=0,end_mm=-17,
                          settings=dict(passive_current_limit_counts=56))
         self.result=dict(recipe=self.recipe,simulated=False,position_lut=dict(crc32=42,datum=123,zero_rad=0),
-            position_cos_lut=dict(crc32=88,warnings=[]),series=dict(raw_mm=[1],corrected_mm=[0]))
+            position_cos_lut=dict(crc32=88,warnings=[]),series=dict(raw_mm=[-1],position_mm=[-1],corrected_mm=[0]))
         self.proof=dict(board.identity(self.result),serial='M1',node=5,tables_verified=True,
                         source_started='t0',power_confirmed=True,stroke=[0,-17])
         self.config=dict(can_motor_id=5,position_datum=123,position_zero_rad=0,start_mm=0,end_mm=-17,
@@ -702,7 +702,7 @@ class FeedbackTests(unittest.TestCase):
     def test_feedback_uses_both_legs_and_end_of_stroke(self):
         original,_,shown=board.presentation(self.result)
         self.assertFalse(shown)
-        self.assertEqual(original['corrected_mm'],[1])
+        self.assertEqual(original['corrected_mm'],[-1])
         v=self.analyze()
         self.result[board.CHECK]=v
         self.assertTrue(v['effect_observed'])

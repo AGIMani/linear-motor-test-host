@@ -111,7 +111,7 @@ class SingleHallTests(unittest.TestCase):
                     self.assertNotIn('自动进入实验 2', html)
 
     def test_unsafe_state_or_failed_readback_stops_before_motion(self):
-        for failure in ('permission', 'fault', 'datum', 'quality', 'group6', 'group10', 'group13', 'zero'):
+        for failure in ('permission', 'fault', 'datum', 'incomplete', 'group6', 'group10', 'group13', 'zero'):
             with self.subTest(failure=failure):
                 h, rec, _, _ = self.measurement('medium')
                 if failure == 'permission':
@@ -120,8 +120,8 @@ class SingleHallTests(unittest.TestCase):
                     h.fault_latched = True
                 elif failure == 'datum':
                     h.can.position_info.return_value['datum'] = -1
-                elif failure == 'quality':
-                    rec['result']['hall_quality_valid'] = False
+                elif failure == 'incomplete':
+                    rec['result']['series'].update(raw_mm=[.051], position_mm=[])
                 elif failure == 'group6':
                     h.can.read_hall_parameters.side_effect = TimeoutError('组 6')
                 elif failure == 'group10':
@@ -136,6 +136,9 @@ class SingleHallTests(unittest.TestCase):
                     SequencePanel._sequence_tick(h)
                     worker.assert_not_called()
                 h._sequence_fail.assert_called_once()
+                if failure == 'incomplete':
+                    self.assertIn('采样不完整', h._sequence_fail.call_args.args[0])
+                    self.assertNotIn('Flash 回读核验失败', h._sequence_fail.call_args.args[0])
                 h._sequence_launch.assert_not_called()
                 h.can.save_position_table.assert_not_called()
                 self.assertNotEqual(h.sequence.states['hall'], 'done')

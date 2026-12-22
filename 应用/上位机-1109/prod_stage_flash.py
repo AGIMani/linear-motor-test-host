@@ -10,9 +10,10 @@ from prod_calibration import hall_result_profile, hall_return_limits
 from prod_fixed_angle import require_fixed_period_k
 import prod_cos_lut as cos
 from prod_position_lut import (alignment_stroke, ensure_lut_table, recorded_lut_point_limit,
-                               recorded_review_options)
+                               recorded_review_options, checked_position_pairs)
 from prod_position_protocol import extract_current_comp_groups, valid_elec_lut
 
+POSITION_BLOCKED = '✗ 位置表检查未通过'
 STAGE_SOURCES = {'phase_comp': ('phase_hall',), 'phase_hall': ('hall',), 'elec_alignment': ('hall', 'phase_hall'),
                  'thrust_scan': ('elec_alignment',)}
 GROUP_KEYS = {'hall': 'position_lut_group10', 'phase_hall': 'current_comp_groups2_5',
@@ -262,8 +263,16 @@ def verify_stage(task, session, recipe, *, can, simulated_flash, zero_receipt=No
         hall = records['hall']['result']
         folder = session.folder / records['hall']['folder'] if records['hall'].get('folder') else None
         medium = recipe['profile'] == 'medium'
-        if standalone_hall and not simulated and not hall.get('hall_quality_valid'):
-            raise ValueError('实验 1 未通过霍尔制表质量检查，禁止下发位置表')
+        # Validate saved pairs on both paths without using the direction,
+        # crossing count or cached quality flags as a write interlock.
+        if 'series' in hall or hall.get('hall_fitted'):
+            try:
+                checked_position_pairs(hall.get('series'))
+            except ValueError as exc:
+                progress['hall'] = (POSITION_BLOCKED, str(exc))
+                if medium:
+                    progress['cos'] = ('○ 未下发', '组 10 位置表检查未通过')
+                raise ValueError(f'{exc}，已暂停，未改写位置表') from exc
         if has_limited_hall(hall, recipe):
             if folder is None:
                 raise ValueError('局部组 10 表缺少本工件的原始数据目录')

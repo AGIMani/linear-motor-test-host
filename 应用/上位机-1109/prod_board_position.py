@@ -240,6 +240,98 @@ def _stats(data):
                 max_abs_mm=max(map(abs,data)), mean_mm=math.fsum(data)/len(data))
 
 
+# Keep identical limits for a fresh retest and prod_phase_resume.passed_validation.
+ENDPOINT_TOLERANCE_MM = .100001
+MAX_SAMPLE_GAP_MM = .5
+
+
+def _add_arrival_frames(raw, cfg, current_limit, pairs, reported, comparison):
+    """Use forward progress in this leg's recorded correction only for board validation."""
+    from prod_position_lut import measured_pairs
+
+    status = raw/'result.json'
+    if not status.is_file():
+        return {}  # Legacy continuous-only recording.
+    run = json.loads(status.read_text(encoding='utf-8-sig'))
+    if run.get('state') != 'completed' or run.get('error'):
+        raise ValueError(run.get('error') or '复测采集中断，不能评价全行程')
+    if not cfg.get('allow_arrival_correction'):
+        return {}
+    segments = json.loads((raw/'segments.json').read_text(encoding='utf-8-sig'))
+    targets = {'outbound': cfg['end_mm'], 'return': cfg['start_mm']}
+    if len(segments) != 2 or {s['direction'] for s in segments} != set(targets):
+        return {}
+    added = {}
+    for j, seg in enumerate(segments):
+        moves = seg.get('arrival_corrections')
+        if not moves:
+            continue
+        leg = seg['direction']
+        target = targets[leg]
+        sign = 1 if target == max(targets.values()) else -1
+        ids = [i for i, p in enumerate(pairs) if p[0] == leg]
+        if len(ids) < 2:
+            continue
+        furthest = max(sign * pairs[i][2] for i in ids)
+        if sign * target - furthest <= ENDPOINT_TOLERANCE_MM:
+            continue  # Already covered, or overshot. Do not add any dwell or reversal.
+        cut, end = seg.get('continuous_end_mono_s'), seg.get('end_mono_s')
+        final = seg.get('final_position_mm')
+        if (cut is None or end is None or not seg['start_mono_s'] < cut < end
+                or (j + 1 < len(segments) and end > segments[j+1]['start_mono_s'])
+                or seg.get('target_mm') != target or final is None
+                or not abs(target - final) <= cfg['arrival_mm']
+                or moves[-1].get('end_mm') != final
+                or any(m.get('target_mm') != target or not sign * m['requested_delta_mm'] > 0
+                       or not sign * (m['end_mm'] - m['start_mm']) > 0 for m in moves)):
+            continue
+
+        # The same reader enforces the physical zero, passive current, ruler
+        # bracketing, frame layout and timestamps. Never use commanded positions.
+        window = dict(direction=leg, start_mono_s=math.nextafter(cut, math.inf), end_mono_s=end)
+        feedback = []
+        channels = dict(format=comparison['format']) if comparison is not None else None
+        extra = measured_pairs(raw, cfg, current_limit, current_segments=[window],
+                               feedback=feedback, comparison=channels)
+        keep = []
+        before = furthest
+        for i, p in enumerate(extra):
+            x = sign * p[2]
+            if x <= furthest + 1e-9:
+                continue
+            keep.append(i)
+            furthest = x
+            if x >= sign * target - 1e-9:
+                break
+        if not keep:
+            continue
+        at = ids[-1] + 1
+        pairs[at:at] = [extra[i] for i in keep]
+        reported[at:at] = [feedback[i] for i in keep]
+        if channels is not None and channels['format'] in HLP:
+            for key in ('group10_mm', 'pos_act_mm'):
+                comparison[key][at:at] = [channels[key][i] for i in keep]
+        added[leg] = dict(frames=len(keep), continuous_mm=sign * before,
+                          observed_mm=sign * furthest, target_mm=target)
+    return added
+
+
+def _check_coverage(leg, positions, stroke):
+    name = '去程' if leg == 'outbound' else '回程'
+    xs = sorted(positions)
+    if len(xs) < 2:
+        raise ValueError(f'{name}复测只有 {len(xs)} 帧有效同步数据，不能评价全行程')
+    a, b = max(zip(xs, xs[1:]), key=lambda pair: pair[1]-pair[0])
+    if b-a > MAX_SAMPLE_GAP_MM:
+        raise ValueError(f'{name}复测数据中断，磁栅 {a:.4f} 至 {b:.4f} mm 之间缺少同步帧，'
+                         f'间距 {b-a:.4f} mm 超过 {MAX_SAMPLE_GAP_MM:g} mm')
+    for edge in stroke:
+        closest = min(xs, key=lambda x: abs(x-edge))
+        if abs(closest-edge) > ENDPOINT_TOLERANCE_MM:
+            raise ValueError(f'{name}复测未覆盖端点 {edge:g} mm，最近有效同步帧在 {closest:.4f} mm，'
+                             f'相差 {abs(closest-edge):.4f} mm，允许 0.1 mm')
+
+
 def analyze(raw, result, recipe, proof):
     """在两个有效磁栅样本间按时间插值，不使用主机查表值或组 10 局部截断范围。"""
     from prod_position_lut import measured_pairs
@@ -254,8 +346,9 @@ def analyze(raw, result, recipe, proof):
     medium = is_medium(result, recipe)
     comparison = {} if medium else None
     reported = []
-    pairs = measured_pairs(raw, cfg, float(recipe['settings']['passive_current_limit_counts']),
-                           feedback=reported, comparison=comparison)
+    current_limit = float(recipe['settings']['passive_current_limit_counts'])
+    pairs = measured_pairs(raw, cfg, current_limit, feedback=reported, comparison=comparison)
+    arrivals = _add_arrival_frames(raw, cfg, current_limit, pairs, reported, comparison)
     if not pairs or len(reported) != len(pairs):
         raise ValueError('没有可与磁栅同步的板端实测帧')
     leg, raw_mm, truth, times, seq = map(list, zip(*pairs))
@@ -275,10 +368,7 @@ def analyze(raw, result, recipe, proof):
     indices = dict(all=list(range(len(pairs))))
     for key in ('outbound','return'):
         ids = indices[key] = [i for i,d in enumerate(leg) if d == key]
-        xs = sorted(truth[i] for i in ids)
-        if (len(xs)<2 or any(min(abs(x-edge) for x in xs) > .100001 for edge in proof['stroke'])
-                or any(b-a > .5 for a,b in zip(xs,xs[1:]))):
-            raise ValueError(('去程' if key=='outbound' else '回程')+'复测未覆盖设定行程或数据中断，不能评价全行程')
+        _check_coverage(key, (truth[i] for i in ids), proof['stroke'])
     if medium:
         indices['transition'] = [i for i,x in enumerate(truth) if 14.2 <= -x < 15.]
         indices['end'] = [i for i,x in enumerate(truth) if -x >= 15.]
@@ -300,7 +390,8 @@ def analyze(raw, result, recipe, proof):
     changed = any(changes)
     if medium:
         changed = changed and any(changes[i] for i in indices['end'])
-    return dict(proof, series=series, metrics=metrics, source=fmt if fmt in HLP else LEGACY, simulated=False,
+    return dict(proof, series=series, metrics=metrics, arrival_coverage=arrivals,
+                source=fmt if fmt in HLP else LEGACY, simulated=False,
                 timestamp=datetime.now().isoformat(timespec='seconds'), effect_observed=changed,
                 actual_speed_mm_s=cfg.get('actual_speed_mm_s'))
 
@@ -386,6 +477,10 @@ def run_validation(job):
                  tables_verified=True, capture=job.folder.name, motion_authorized=ctx['motion_authorized'],
                  validation_mode='manual' if ctx['only'] else 'automatic')
     verified = analyze(job.folder/'原始数据', result, recipe, proof)
+    for leg, info in verified.get('arrival_coverage', {}).items():
+        name = '去程' if leg == 'outbound' else '回程'
+        job.log(f"{name}复测补走采用 {info['frames']} 帧同步位置，"
+                f"磁栅从 {info['continuous_mm']:.4f} 至 {info['observed_mm']:.4f} mm")
     save_json(job.folder/'实测结果.json', verified)
     csv_rows(job.folder/'位置误差.csv', error_rows(verified['series']))
     return verified

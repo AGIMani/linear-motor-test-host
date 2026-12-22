@@ -24,7 +24,7 @@ NAMES = {'hall': '齿槽力·摩擦力\n与霍尔位置查表', 'thrust': '八�
          'phase_hall': '电流对霍尔影响', 'elec_alignment': '电角度标定'}
 
 
-from prod_stage_flash import (STAGE_SOURCES, board_hall_table, save_manual_readback, save_observations,
+from prod_stage_flash import (POSITION_BLOCKED, STAGE_SOURCES, board_hall_table, save_manual_readback, save_observations,
                              save_stage_receipt, uses_scoped_alignment, verify_stage)
 
 
@@ -1867,7 +1867,8 @@ class SequencePanel(AutoZeroPreparation):
             self._sync_workpiece_flash()
             if error:
                 self.sequence_elec_flash_error = str(error)
-                self._sequence_fail(stage_label + '板端 Flash 回读核验失败，' + str(error))
+                blocked = progress.get('hall') and progress['hall'][0] == POSITION_BLOCKED
+                self._sequence_fail(stage_label + ('' if blocked else '板端 Flash 回读核验失败，') + str(error))
                 return
             self.sequence_elec_flash = (scope, receipt, time.monotonic())
             if not self.simulate and (task == 'phase_hall' or 'cos' in keys):

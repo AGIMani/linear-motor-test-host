@@ -22,6 +22,10 @@ COS_FULL_MM = 15.0
 COS_ENTRY_BIN = round(COS_ENTRY_MM / STEP)
 MEDIUM_COS_POLICY = 'medium_cos_v1'
 ZERO_OFFSET_TOLERANCE_MM = 0.2
+# Split zero-crossing diagnostics at half a Hall bin.
+# TLM3 transmits float32, so the encoded boundary is 0.050000000745... mm.
+ZERO_CROSSING_MM = STEP / 2
+_ZERO_BOUND = float(np.float32(ZERO_CROSSING_MM))
 MAX_POINTS = 801
 FIRMWARE_MAX_POINTS = 220  # Group 10 carries one signed offset byte per point, including zero.
 LEGACY_DIRECT_MAX_POINTS = 200
@@ -727,7 +731,12 @@ def _outbound_knots(pairs, indices, direction_sign, segment_starts=(), *, medium
     buckets = {}
     for idx in indices:
         _, raw, truth, _, _ = pairs[idx]
-        buckets.setdefault(math.floor(raw * 10 + 0.5), []).append(truth - raw)
+        # Group 10 begins at zero. Keep reverse samples in the capture, but
+        # never invent knots on the other side of its first encoded node.
+        if direction_sign * raw < -_ZERO_BOUND:
+            continue
+        index = 0 if direction_sign * raw < 0 else math.floor(raw * 10 + 0.5)
+        buckets.setdefault(index, []).append(truth - raw)
     offsets = {i: float(np.median(values)) for i, values in buckets.items()}
     if 0 not in offsets or abs(offsets[0]) > ZERO_OFFSET_TOLERANCE_MM:
         raise ValueError('去程未覆盖同一个板端和磁栅零点，请回到工件零点重新设零')
@@ -933,8 +942,9 @@ def _check_ruler_order(review):
                     and max(abs(first), abs(second), first - second) < STEP / 2):
                 continue
             name = '去程' if leg == 'outbound' else '回程'
+            kind = '回折' if second < first else '持平'
             raise PositionNodeError(f'中心法复查后，{name}磁栅行程 {i/10:.1f} 至 {j/10:.1f} mm '
-                                    '的霍尔位置仍持平或回折，去回程没有共同的单调板表区间')
+                                    f'的霍尔位置节点{kind}，去回程没有共同的单调板表区间')
 
 
 def _group10_knots(pairs, outbound, sign, segment_starts, *, legacy_prefix=False, medium_cos=False):
@@ -1059,8 +1069,9 @@ def alignment_prefix_table(pairs, cfg, arrival_mm, *, return_limits=(None, None)
     # Outside the last encoded raw knot the board drops its correction to zero.
     # Leave room for the real motion controller's arrival tolerance on both legs.
     support = min(last * STEP, abs(end))
-    # The zero knot has zero correction, including zero-bin jitter on its other side.
-    outside = (raw > max_step * STEP) | (raw < -STEP/2)
+    # Only crossing the far end can shorten the usable prefix. A reading on
+    # the opposite side of zero remains in the independent return validation.
+    outside = raw > max_step * STEP
     steps = math.floor((support - arrival_mm) / STEP + 1e-10)
     if np.any(outside & (ruler <= support)):
         first_outside = float(np.min(ruler[outside & (ruler <= support)]))
@@ -1100,6 +1111,40 @@ def alignment_stroke(recipe, receipt):
             or not isinstance(stroke[1], (int, float)) or not 0 < stroke[1] / requested[1] < 1):
         raise ValueError('局部板表的标定行程与本工件不匹配')
     return stroke
+
+
+def checked_position_pairs(series):
+    """Require finite, synchronized Hall and ruler arrays, regardless of direction."""
+    if not isinstance(series, dict):
+        raise ValueError('缺少原始霍尔与同步磁栅采样')
+    try:
+        raw = np.asarray(series.get('raw_mm'), dtype=float)
+        ruler = np.asarray(series.get('position_mm'), dtype=float)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError('原始霍尔与同步磁栅采样格式无效') from exc
+    if (raw.ndim != 1 or raw.shape != ruler.shape or not raw.size
+            or not np.isfinite(raw).all() or not np.isfinite(ruler).all()):
+        raise ValueError('原始霍尔与同步磁栅采样不完整')
+    return raw, ruler
+
+
+def zero_crossing_notes(series, direction_sign):
+    """Describe reversed samples without changing fit quality or write permission."""
+    raw, ruler = checked_position_pairs(series)
+    reverse = direction_sign * raw < 0
+    near = reverse & (np.abs(raw) <= _ZERO_BOUND) & (np.abs(ruler) <= _ZERO_BOUND)
+    outside = np.flatnonzero(reverse & ~near)
+    notes = []
+    if outside.size:
+        i = outside[0]
+        sources = '、'.join(name for name, value in (('原始霍尔', raw[i]), ('同步磁栅', ruler[i]))
+                           if abs(value) > _ZERO_BOUND)
+        notes.append(f'有 {outside.size} 帧反向越零超出 ±{ZERO_CROSSING_MM:g} mm，仅作记录。'
+                     f'首帧超差项为{sources}（原始霍尔 {raw[i]:+.9f} mm，同步磁栅 {ruler[i]:+.9f} mm）')
+    if near.any():
+        notes.append(f'零点附近有 {int(near.sum())} 帧轻微越零，原始霍尔和同步磁栅均在 ±{ZERO_CROSSING_MM:g} mm 内，'
+                     f'霍尔最大越零量 {np.max(np.abs(raw[near])):.6f} mm，保留原始采样')
+    return notes
 
 
 def _folded_result(pairs, cfg, profile, settings, sizes, segment_starts, point_limit, size_by_stroke, reviewed):
@@ -1183,6 +1228,8 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
         result.update(sizing)
         if segment_starts:
             result['series']['hall_segment_starts'] = sorted(segment_starts)
+        if size_by_stroke:
+            result['notes'].extend(zero_crossing_notes(result['series'], direction_sign))
         return result
     buckets, offsets, repaired = knots
     grid_count = sizing.get('lut_requested_points', point_limit)
@@ -1248,9 +1295,6 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
         if grid_count > point_limit:
             notes.append(f'本地位置表 {grid_count} 点，组 10 取从零点开始的前 {point_limit} 点，'
                          f'原始霍尔位置 0 至 {knot_raw_mm(table, point_limit - 1):g} mm')
-        wrong_side = int(np.sum(direction_sign * raw_arr < 0))
-        if wrong_side:
-            issues.append(f'有 {wrong_side} 个原始霍尔采样点越过零点，落在设定行程的反方向')
         last_index = table['count'] - 1 if extend_to_hall else grid_count - 1
         past_end = int(np.sum(direction_sign * raw_arr * 10 > last_index))
         if past_end and extend_to_hall and table['count'] == point_limit:
@@ -1282,4 +1326,6 @@ def make_result(folder, metadata, profile, settings, *, lut_point_limit=None, si
         payload['fit'] += '。' + review.note()
     if repaired:
         payload['fit'] += '。' + center_repair_note(repaired)
+    if size_by_stroke:
+        payload['notes'].extend(zero_crossing_notes(series, direction_sign))
     return payload

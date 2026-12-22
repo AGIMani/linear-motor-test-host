@@ -22,7 +22,8 @@ from dataclasses import replace
 from bench_scale_filter import (ScaleJumpFilter, DEFAULT_SCALE_JUMP_MM,
                                ACCEPTED, PENDING, REJECTED, UNCHECKED)
 
-from bench_rs485 import BenchService, ProtocolError, Reading, crc16, read_payload, read_request, force_before_zero
+from bench_rs485 import (BenchService, ModbusReadTimeout, ProtocolError, Reading, crc16,
+                         read_payload, read_request, force_before_zero)
 from bench_device_diagnostics import BY_KEY, decode_parameter, inventory, timing_summary
 
 
@@ -539,6 +540,51 @@ class MotionBench(BenchService):
         result["snapshot_host_s"] = time.time()
         result["timing_note"] = "主机读取间隔；非设备内部刷新率；参数按各项读取时刻留档，未读取项未知"
         return result
+
+    def _exchange(self, port, e, request, read_count=None):
+        # Only a force-unit read on its own line during a position-triggered
+        # capture is repeatable. Never repeat a value sample, write or motion.
+        trigger = self._position_trigger
+        if (trigger is None or e.role != 'force' or read_count != 1
+                or request != read_request(e.address, 0xf014, 1)
+                or len(self.groups[e.port.strip().upper()]) != 1
+                or self.motion_inhibit.is_set() or self.guard is None):
+            return super()._exchange(port, e, request, read_count)
+
+        started = time.monotonic()
+        deadline = started + .250
+        try:
+            return super()._exchange(port, e, request, read_count, until=deadline, read_until=started + .120)
+        except ModbusReadTimeout as exc:
+            # Do not reinterpret a malformed reply or a device exception as silence.
+            prefix = exc.received[:3]
+            if not bytes((e.address, 3, 2)).startswith(prefix):
+                raise
+
+            def retry_permitted():
+                return (self._position_trigger is trigger and not self.stop.is_set()
+                        and not self.motion_inhibit.is_set() and not self.stop_unconfirmed
+                        and not self.protection_error and self.guard is not None
+                        and time.monotonic() + .025 < deadline)
+
+            if not retry_permitted():
+                raise
+            # Recheck live alarms, feedback age, force and travel before retrying.
+            previous = self._guard_check()['force']
+            if not retry_permitted():
+                raise
+            self.log(f'测力单位读取超时（{e.port}），在原 250 ms 时限内重读一次')
+            answer = super()._exchange(port, e, request, read_count, until=deadline,
+                                       before_retry=retry_permitted)
+            if (self.stop.is_set() or self.motion_inhibit.is_set()
+                    or self._position_trigger is not trigger or self.stop_unconfirmed or self.protection_error):
+                raise ProtocolError('测力重读期间停止或采集状态改变')
+            unit = int.from_bytes(read_payload(answer[1], e.address, 1), 'big')
+            if unit != previous.unit_code:
+                raise ProtocolError('测力重读的单位与上次有效单位不一致')
+            self._guard_check()
+            self.log(f'测力单位重读成功（{e.port}），保留本次力值的原采样时刻')
+            return answer
 
     def _write(self, port, request):
         record = dict(host_s=time.time(), port=self.motor.port, request=request.hex(), status="attempted")
@@ -1246,6 +1292,8 @@ class MotionBench(BenchService):
             force_unit_verified_every_read=True, force_value_cached=False,
             minimum_interframe_gap_s=.005, precise_sensor_wait=True,
             dedicated_force_queue_wakes_on_request=True,
+            dedicated_force_unit_timeout_retries=1, force_unit_total_deadline_ms=250,
+            force_value_retries=0, motion_write_retries=0,
             sensor_timestamp_method='host_write_to_frame_midpoint',
             timestamp_scope='force-first and position-triggered scale reads only; ordinary timestamps unchanged',
             timestamp_note='excludes pre-write bus wait, decoding and later unit query; not a device sampling clock',
