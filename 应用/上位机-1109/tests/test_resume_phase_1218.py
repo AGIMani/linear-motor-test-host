@@ -181,7 +181,12 @@ class ResumePhaseTests(unittest.TestCase):
                         hall_source=recovery.hall_source(hall), position_datum=hall['position_datum'])
                 save_json(h.session.folder/'流程状态.json', dict(current=PHASE, simulated=False,
                     hall_source=recovery.hall_source(hall), remeasure_pending=PHASE if pending else None))
+                h.sequence.cancel()
                 h.sequence_restore_task = None
+                h._recorded_origin_context = partial(ProductionApp._recorded_origin_context, h)
+                h._prepare_auto_zero_firmware = Mock()
+                h.sequence_firmware_cycle = 1
+                h.move_status = Mock()
                 h._absolute_position = Mock(return_value=0.)
                 h._set_zero_status = Mock()
                 h._restore_recorded_hall_setup = Mock(return_value='')
@@ -191,6 +196,10 @@ class ResumePhaseTests(unittest.TestCase):
                 with patch('bench_stepper.wait_stopped'), patch('bench_travel.stable_scale'), \
                      patch('prod_motion_origin.restore_motion_origin'):
                     ProductionApp.restore_origin(h)
+                    h.can.position_info.assert_not_called()
+                    h._prepare_auto_zero_firmware.assert_called_once()
+                    context = h._prepare_auto_zero_firmware.call_args.kwargs['restore']
+                    ProductionApp._run_verified_restore_origin(h, context)
                 h.can.position_info.assert_called_once()
                 h.can.save_position_zero.assert_not_called()
                 self.assertIn('组 7', h.notify.call_args.args[0])

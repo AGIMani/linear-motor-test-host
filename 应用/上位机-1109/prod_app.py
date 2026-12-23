@@ -1088,25 +1088,65 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
         self._schedule_saved_results_refresh()
 
     def restore_origin(self):
-        if self.busy or self.closing:return
+        if self.busy or self.closing or self._auto_zero_preparing():return
+        if self.sequence.active:
+            self.notify('请先停止当前实验流程，再恢复记录零点')
+            return
         try:
-            task = self.sequence_restore_task
             if not self.session:raise ValueError('请先恢复工件记录，再点击对应实验的“继续”')
-            from prod_phase_resume import phase_origin_task
-            resume_origin = None if self.simulate else phase_origin_task(self.session, task)
-            task = resume_origin or task
-            origin = self.session.origin_for(task) if task else self.session.data.get('origin')
-            if not origin:raise ValueError('当前记录没有保存零点，请按原磁栅绝对位置重新定位、核对后设零')
-            if not self.workpiece_ready.get():raise ValueError('请确认仍是原工件，装夹、行程未改变')
-            from prod_continue import same_origin_recipe
-            previous = self.session.recipe_for(task) if task else self.session.data['recipe']
-            if not same_origin_recipe(previous,self.recipe()):raise ValueError('工件参数与原记录不一致')
-            if not self.bench_connected():raise ValueError('请先连接台架')
-            reference=float(origin['reference_mm']);sign=int(origin['axis_sign'])
-            if not math.isfinite(reference) or sign not in (-1,1):raise ValueError('记录零点无效')
+            recipe = self.recipe()
+            context = self._recorded_origin_context(recipe)
+            self._prepare_auto_zero_firmware(recipe, restore=context)
         except Exception as exc:
-            self.notify(str(exc) + self._restore_recorded_hall_setup());return
+            self.notify(str(exc) + self._restore_recorded_hall_setup())
+
+    def _recorded_origin_context(self, recipe):
+        # Validate the record before authorizing OTA, then compare it again after reconnect.
+        from prod_phase_resume import phase_origin_task
+        from prod_continue import same_origin_recipe
+        session = self.session
+        selected = self.sequence_restore_task
+        resume_origin = None if self.simulate else phase_origin_task(session, selected)
+        task = resume_origin or selected
+        origin = session.origin_for(task) if task else session.data.get('origin')
+        if not origin:raise ValueError('当前记录没有保存零点，请按原磁栅绝对位置重新定位、核对后设零')
+        if not self.workpiece_ready.get():raise ValueError('请确认仍是原工件，装夹、行程未改变')
+        previous = session.recipe_for(task) if task else session.data['recipe']
+        if not same_origin_recipe(previous, recipe):raise ValueError('工件参数与原记录不一致')
+        if not self.bench_connected():raise ValueError('请先连接台架')
+        reference=float(origin['reference_mm']);sign=int(origin['axis_sign'])
+        if not math.isfinite(reference) or sign not in (-1,1):raise ValueError('记录零点无效')
+        proof = None
+        if not self.simulate:
+            proof = session.data['measurements'].get(task, {}).get('position_datum') if task else None
+            saved_datum = session.data.get('position_datum') or {}
+            for pending in (saved_datum, getattr(self.bench, 'position_datum', None) or {}):
+                if not within_zero_tolerance(pending.get('adc_rebase_at_mm', 0.0)):
+                    proof = pending
+            proof = proof or saved_datum
+            if resume_origin and not proof:
+                raise ValueError('续测缺少原板端零点凭据，已暂停')
+            if proof and (proof['reference_mm'] != reference or proof['axis_sign'] != sign
+                          or proof['node'] != recipe['motor_id'] or not math.isfinite(proof['zero_rad'])):
+                raise ValueError('记录零点的磁栅参考、方向或电机节点与当前不一致')
+        return dict(session=session, selected_task=selected, task=task, resume_origin=resume_origin,
+                    reference=reference, sign=sign, proof=copy.deepcopy(proof))
+
+    def _run_verified_restore_origin(self, context):
+        # A restore must never move to the built-in reference or recalculate group 7.
+        session, task = context['session'], context['task']
+        reference, sign = context['reference'], context['sign']
+        resume_origin = context['resume_origin']
+        cycle = self.sequence_firmware_cycle
+        self.move_status.set('统一测试固件已核验，正在恢复原工件零点…')
+
+        def check_current():
+            if (self.closing or self.fault_latched or self.session is not session
+                    or self.sequence_firmware_cycle != cycle):
+                raise ValueError('恢复已停止或连接已改变，请重新核对原工件零点')
+
         def action():
+            check_current()
             absolute=self._absolute_position()
             if self.simulate:
                 from bench_stepper import Mechanics
@@ -1118,30 +1158,23 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                 from bench_travel import stable_scale
                 wait_stopped(self.bench.service);stable_scale(self.bench.service)
                 self.bench.mechanics().check_position((absolute-reference)*sign)
+                check_current()
                 self.bench.service.set_position_reference(reference_mm=reference,axis_sign=sign)
                 from prod_motion_origin import restore_motion_origin, legacy_hall_origin
                 mechanics=self.bench.mechanics()
-                record=self.session.data['measurements'].get(task,{}) if task else {}
-                saved=record.get('origin_motion') if task else self.session.data.get('origin_motion')
+                record=session.data['measurements'].get(task,{}) if task else {}
+                saved=record.get('origin_motion') if task else session.data.get('origin_motion')
                 if not saved and task:
-                    saved=self.session.data.get('legacy_context',{}).get('origin_motion')
+                    saved=session.data.get('legacy_context',{}).get('origin_motion')
                 if not saved:
-                    record=self.session.data['measurements'].get('hall',{})
+                    record=session.data['measurements'].get('hall',{})
                     names = (record['folder'],) if record.get('folder') else category_names('hall')
                     for name in names:
-                        saved = legacy_hall_origin(self.session.folder/name, reference, sign, mechanics)
+                        saved = legacy_hall_origin(session.folder/name, reference, sign, mechanics)
                         if saved: break
                 restore_motion_origin(self.bench.service,mechanics,saved)
-                proof = self.session.data['measurements'].get(task, {}).get('position_datum') if task else None
-                saved_datum = self.session.data.get('position_datum') or {}
-                live_datum = getattr(self.bench, 'position_datum', None) or {}
-                for pending in (saved_datum, live_datum):
-                    if not within_zero_tolerance(pending.get('adc_rebase_at_mm', 0.0)):
-                        proof = pending
-                proof = proof or saved_datum
-                self.bench.position_datum = None
-                if resume_origin and not proof:
-                    raise ValueError('续测缺少原板端零点凭据，已暂停')
+                check_current()
+                proof = context['proof']
                 if proof:
                     info = self.can.position_info()
                     rel_now = (absolute - reference) * sign
@@ -1156,21 +1189,33 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                     if pending_rebase:
                         # Keep the workpiece reference pending until Hall capture returns to it.
                         proof = dict(proof, zero_rad=info['zero_rad'], datum=info['datum'])
-                    elif abs(info['zero_rad'] - proof['zero_rad']) > 1e-5:
+                    elif (info.get('from_flash') != 1 or info.get('datum') != proof['datum']
+                          or abs(info['zero_rad'] - proof['zero_rad']) > 1e-5):
                         # This angle was measured at this workpiece's physical zero. Restoring
                         # that recorded value never redefines the current position as the origin.
+                        check_current()
                         restored_zero = self.can.save_position_zero(proof['zero_rad'],
                             tolerance=WORKPIECE_ZERO_TOLERANCE_MM, verify_at_zero=within_zero_tolerance(rel_now))
                         proof = dict(restored_zero, reference_mm=reference, axis_sign=sign)
-                    self.bench.position_datum = proof
-                    self.zero_flash_receipt = None if pending_rebase else proof
+                    return proof
+
         def done(value,error):
-            restored = self._restore_recorded_hall_setup()
+            try:
+                check_current()
+            except ValueError as exc:
+                error = str(exc)
             if error:
                 self._set_zero_status('恢复工件零点未确认', ready=False)
-                self.notify(error + restored);return
+                self.move_status.set('恢复记录零点失败：'+error)
+                self.notify(error + self._restore_recorded_hall_setup());return
+            if not self.simulate:
+                self.bench.position_datum = value or None
+                if value and within_zero_tolerance(value.get('adc_rebase_at_mm', 0.0)):
+                    self.zero_flash_receipt = value
+            restored = self._restore_recorded_hall_setup()
             self._set_zero_status(f'已恢复原零点（磁栅绝对 {reference:.4f} mm）', ready=True)
             self.target_mode.set('工件相对位置');self.target.set('0')
+            self.move_status.set('统一测试固件已核验，原工件零点已恢复')
             self.notify('原工件零点已恢复；检查供电状态后可继续未完成的测量' + restored)
         self._background(action,done)
 
