@@ -196,7 +196,7 @@ class TestJob(threading.Thread):
                 capture, self.status, on_retained=lambda rows: self.emit('vector_resume_points', dict(task=self.task, rows=rows)))
         else:
             rows, completed, config = capture(cfg, raw)
-        self.status('正在配对同位置去回程实测力并核对缺失的力和电流…')
+        self.status('正在检查四角度去回程力的水平错位，自动对齐并核对缺失的力和电流…')
         result, pairs = analyze(rows, config, completed)
         wanted = sorted(set(result['force_retest_angles']) |
                         {p['command_deg'] for p in result['current_retest']['points'] if p['status'] == '待补测'})
@@ -228,6 +228,7 @@ class TestJob(threading.Thread):
                 issues.append(f"{result['current_retest']['pending']} 个原测位置仍缺电流")
             result.update(measurement_complete=False, quality_valid=False,
                           error='自动补测后'+'，'.join(issues)+'。已保留测点，可点击本项“继续”再次补测。')
+        self.log(result['summary'])
         save_thrust_analysis(self.folder, result, pairs)
         if not result['measurement_complete']:
             save_json(self.folder/'结果.json', result)

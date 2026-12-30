@@ -825,7 +825,7 @@ class ForceAngleRun(PwmHallRun):
             (self.folder/'config.json').write_text(json.dumps(dict(config=self.config, mechanics=asdict(self.mechanics),
                 devices=self.service.metadata(), reference=self.reference,
                 stepper_parameters=params, sensor_timing_parameters=self.sensor_timing_parameters,
-                method=('Four fixed direct-PWM angles; pair signed forward and return forces at the same ruler position.'
+                method=('Four fixed direct-PWM angles. Record original ruler positions. Analysis checks bidirectional force alignment before averaging.'
                         if self.config.get('experiment') == 'thrust_scan' else
                         'Stationary offset sweeps for electrical calibration, followed by fixed-vector round trips for thrust coefficient.'
                         if 'fixed_angle' in self.config else
@@ -841,7 +841,7 @@ class ForceAngleRun(PwmHallRun):
                     motor_window_s=MOTOR_VELOCITY_WINDOW_S, scale_window_s=self.config['velocity_window_s'],
                     speed_register_119='recorded for diagnosis, not used as instantaneous cruise veto'),
                 position='position_mm = (absolute_position_mm - scale_zero_absolute_mm) * scale_coordinate_sign',
-                limitation=('Internal sensor delays are not corrected. All measured force samples are retained.'
+                limitation=('Raw data retain all force samples without sensor-delay correction. See force_alignment in the analysis result for any position shifts.'
                             if self.config.get('experiment') == 'thrust_scan' else
                             'Internal sensor delays are not corrected; acceleration/deceleration retained but excluded from peaks.')),
                 ensure_ascii=False, indent=2, allow_nan=False), encoding='utf8')

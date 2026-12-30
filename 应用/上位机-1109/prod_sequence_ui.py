@@ -2206,6 +2206,13 @@ class SequencePanel(AutoZeroPreparation):
                 r = self.session.data['measurements'].get('elec_alignment', {}).get('result') or {}
                 if r.get('measurement_complete') and not r.get('quality_valid'):
                     message += ' 电角度拟合需复核，请查看电角度诊断结果。'
+            if task == 'thrust_scan' and self.session:
+                thrust = self.session.data['measurements'].get(task, {}).get('result') or {}
+                if (thrust.get('force_alignment') or {}).get('status') == 'unreliable':
+                    alignment = thrust['force_alignment']
+                    pending = '、'.join(f"{row['command_deg']:g}°" for row in alignment.get('angles', ())
+                                       if row.get('status') == 'unreliable')
+                    message += f' 实验四{pending}按原磁栅位置配对，去回程水平对齐需复核。'
             self.sequence_status.set(message)
         elif action == 'retry':
             self.sequence_resume = self.sequence_remeasure_pending != task

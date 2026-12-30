@@ -612,7 +612,7 @@ def _flash_verification_html(folder, info, *, rows=None):
     step = board.position_step_text('cos' in rows, info.get('simulated'), single=single)
     parts = [
         '<section id="board-flash"><h2>板端 Flash 参数下发与回读校验汇总</h2>',
-        f'<p>当前 V1.3.2（1221）{mode} · <strong>实验 1 后</strong>　{step}。</p>',
+        f'<p>当前 V1.3.2（1228）{mode} · <strong>实验 1 后</strong>　{step}。</p>',
         '<table><thead><tr><th>参数项 / 0x20E 组号</th><th>下发与回读状态</th><th>写入与回读确认摘要</th><th>校验时间</th></tr></thead><tbody>',
     ]
     for name, status, detail, stamp in rows.values():
@@ -1027,6 +1027,7 @@ def _peak_position_chart(assets, folder, result):
     if not peaks and not skipped:
         return ''
     from prod_thrust_scan import draw_angle_peak_panels
+    from prod_thrust_alignment import has_applied_shift
     angles = (result.get('scan_config') or {}).get('angles_deg') or sorted({p['command_deg'] for p in peaks} | set(skipped))
     title = '取峰区间内的力峰分布'
     image_path = Path(folder)/'各角度峰值、推力系数与峰位置.png'
@@ -1050,7 +1051,8 @@ def _peak_position_chart(assets, folder, result):
         draw_angle_peak_panels((force_ax, kt_ax), angles, result, compact=True)
         ax.set_gid('peak-positions')
         ax.set_title(('【模拟数据】' if result.get('simulated') else '')+title, loc='left', pad=12)
-        ax.set(xlabel='峰位置（磁栅相对位置） / mm', ylabel='去回程平均力 / N')
+        shifted = has_applied_shift(result.get('force_alignment') or {})
+        ax.set(xlabel='峰位置（对齐后） / mm' if shifted else '峰位置（磁栅相对位置） / mm', ylabel='去回程平均力 / N')
         if bounds and bounds[0] < bounds[1]:
             ax.set_xlim(*bounds)
         ax.grid(alpha=.20)
@@ -1086,6 +1088,30 @@ def _thrust_scan_section(assets, folder, result):
     window = result.get('peak_window_mm')
     parts = []
     chosen = result.get('selected_peak')
+    alignment = result.get('force_alignment')
+    if alignment:
+        from prod_thrust_alignment import PER_ANGLE_ALGORITHM, alignment_caption, shift_label
+        if alignment.get('algorithm') == PER_ANGLE_ALGORITHM:
+            parts.append('<p><b>分角度水平对齐</b>　每个角度单独计算去回程的相对错位。'
+                         '仅平移力曲线，按对齐后的位置取平均力。电流在原磁栅坐标上按峰位插值，磁栅零点不变。</p>'
+                         '<div style="overflow-x:auto"><table><thead><tr><th>电角度</th><th>估计错位 mm</th>'
+                         '<th>实际相对位移 mm</th><th>去程平移 mm</th><th>回程平移 mm</th>'
+                         '<th>对齐状态</th></tr></thead><tbody>')
+            for row in alignment['angles']:
+                estimate = row['estimated_shift_mm']
+                value = f'{estimate:+.3f}' if estimate is not None else '—'
+                state = '已对齐' if row['status'] == 'applied' else shift_label(row)+'（'+row['reason']+'）'
+                parts.append(f"<tr><td>{row['command_deg']:g}°</td><td>{value}</td>"
+                             f"<td>{row['shift_mm']:+.3f}</td><td>{row['forward_shift_mm']:+.4f}</td>"
+                             f"<td>{row['reverse_shift_mm']:+.4f}</td><td>{escape(state)}</td></tr>")
+            parts.append('</tbody></table></div>')
+        else:
+            parts.append('<p><b>水平对齐</b>　'+escape(alignment_caption(alignment))+'</p>')
+        if alignment.get('algorithm') != PER_ANGLE_ALGORITHM and alignment.get('status') == 'applied':
+            estimates = '，'.join(f"{item['command_deg']:g}° {item['estimated_shift_mm']:+.3f} mm"
+                                 for item in alignment['angles'])
+            parts.append(f"<p>各角度相对错位为 {estimates}。采用中位数 {alignment['shift_mm']:+.4f} mm。"
+                         "仅平移力曲线，按对齐后的位置取平均力。电流在原磁栅坐标上按峰位插值，磁栅零点不变。</p>")
     if decisions:
         fields = (('command_deg','给定角 °'), ('position_mm','峰位置 mm'), ('pair_count','区间内配对点数' if window else '配对点数'),
                   ('forward_force_N','去程力 N'), ('reverse_force_N','回程力 N'), ('mean_force_N','平均力 N'),
@@ -1932,7 +1958,7 @@ def important_parameters(task, result, recipe=None):
     result = result or {}
     if task == 'thrust_scan':
         values = {key: result[key] for key in ('measurement_schema', 'peak_window_mm', 'angle_peaks',
-                                                'skipped_angles', 'selected_peak') if key in result}
+                                                'skipped_angles', 'selected_peak', 'force_alignment') if key in result}
         if (result.get('scan_config') or {}).get('angles_deg'):
             values['angles_deg'] = result['scan_config']['angles_deg']
         return values

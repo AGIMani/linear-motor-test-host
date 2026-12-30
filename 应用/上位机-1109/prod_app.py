@@ -157,7 +157,7 @@ import prod_board_position as board
 class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSpeedPanel, ManualForceAlignmentPanel, tk.Tk):
     def __init__(self, config=None, simulate=False, results=None):
         super().__init__()
-        self.title('生产测试上位机 V1.3.2（1221）' + (' · 模拟模式' if simulate else ''))
+        self.title('生产测试上位机 V1.3.2（1228）' + (' · 模拟模式' if simulate else ''))
         self.geometry('1360x900'); self.minsize(1100, 740)
         self.configure(bg=BG)
         self.config_data = copy.deepcopy(config or load_config()[0])
@@ -1534,7 +1534,7 @@ class ProductionApp(BoardPositionPanel, SequencePanel, HallSetupPanel, DynamicSp
                     angles = '、'.join(f'{a:g}°' for a in THRUST_ANGLES)
                     lo, hi = PEAK_WINDOWS_MM[self._profile_key()]
                     detail = (f'固定电角度 {angles}，新测速度 {THRUST_SPEED_MM_S:g} mm/s，每个角度往返一次。'
-                              f'{spec["label"]}取峰区间 {lo:g} 至 {hi:g} mm，使用同位置去回程平均力。')
+                              f'{spec["label"]}取峰区间 {lo:g} 至 {hi:g} mm，去回程力自动水平对齐后取平均。')
                 elif task == 'phase_hall':
                     detail=(f'位置（mm）：{phase_targets}，换位后关断等待 {PHASE_POSITION_WAIT_S:g} 秒'
                             f' · 每 {PHASE_CCR_SCAN_STEP} CCR 采点 · 相电流停止阈值 {phase_current_limit:g} A'

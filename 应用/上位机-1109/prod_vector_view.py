@@ -378,12 +378,12 @@ def build_thrust_scan_page(app):
                 progress=progress, chart=charts[0], vector_tabs=tabs)
     app.views[task] = view
     app.vector_last_draw = 0.
-    columns = ('角度 °', '峰位置 mm', '去程力 N', '回程力 N', '平均力 N', '平均电流 A', 'Kt N/A', '取值')
+    columns = ('角度 °', '峰位置 mm', '去程力 N', '回程力 N', '平均力 N', '平均电流 A', 'Kt N/A', '相对位移 mm', '取值')
     pair_page = ttk.Frame(tabs)
     from prod_thrust_scan import PEAK_WINDOWS_MM
     ranges = '，'.join(f"{PROFILES[key]['label']} {lo:g} 至 {hi:g} mm" for key,(lo,hi) in PEAK_WINDOWS_MM.items())
     ttk.Label(pair_page, wraplength=940, justify='left',
-              text=f'Kt = 同位置去回程平均力峰值 / 同点平均电流。局部取峰区间为{ranges}。无峰角度保留曲线并标注“无峰”。').pack(anchor='w', pady=4)
+              text=f'新测量按各角度的相对错位 Δx 独立对齐，去程力平移 +Δx/2，回程力平移 −Δx/2。Kt = 平均力峰值 / 同点平均电流，电流仍按磁栅位置取值。取峰区间为{ranges}。无峰角度保留曲线并标注“无峰”。').pack(anchor='w', pady=4)
     table = ttk.Treeview(pair_page, columns=columns, show='headings', height=8)
     table.pack(fill='both', expand=True)
     for col in columns:
@@ -395,6 +395,8 @@ def build_thrust_scan_page(app):
 
 def draw_thrust_scan_result(app, result):
     from prod_thrust_scan import angle_decisions
+    from prod_thrust_alignment import angle_alignment, has_applied_shift
+    alignment = result.get('force_alignment') or {}
     view = app.views['thrust_scan']
     peaks = result.get('angle_peaks') or []
     selected = result.get('selected_peak')
@@ -405,7 +407,11 @@ def draw_thrust_scan_result(app, result):
                   'mean_force_N', 'mean_current_A', 'kt_N_per_A')
         status = ('无峰' if 'skip_reason' in p else '待补测电流' if p.get('kt_N_per_A') is None else
                   '采用' if p == selected else '')
-        table.insert('', 'end', values=[*(f'{p[k]:.6g}' if p.get(k) is not None else '—' for k in fields), status])
+        row = angle_alignment(alignment, p['command_deg'])
+        shift = (f"{row['shift_mm']:+.4f}" if row.get('status') == 'applied' else
+                 '待复核' if row.get('status') == 'unreliable' else '0' if row else '—')
+        table.insert('', 'end', values=[*(f'{p[k]:.6g}' if p.get(k) is not None else '—' for k in fields),
+                                        shift, status])
     by_angle = {}
     for p in result.get('force_preview') or []:
         if 'mean_force_N' in p:
@@ -415,7 +421,8 @@ def draw_thrust_scan_result(app, result):
             segments[-1].append((p['position_mm'], p['mean_force_N']))
     view['chart'].set_series([dict(name=f'{angle}° 平均力' if n == 0 else '', points=points, color=COLORS[i % len(COLORS)])
                               for i, (angle, segments) in enumerate(by_angle.items()) for n, points in enumerate(segments)],
-                             xlabel='工件相对位置 / mm', ylabel='去回程平均力 / N')
+                             xlabel=('水平对齐后的分析位置 / mm' if has_applied_shift(alignment)
+                                     else '工件相对位置 / mm'), ylabel='去回程平均力 / N', title='往返平均力')
     view['force_chart'].set_series([dict(name='各角度峰值点 Kt', points=[(p['command_deg'], p['kt_N_per_A']) for p in peaks if p.get('kt_N_per_A') is not None])],
                                    xlabel='给定电角度 / °', ylabel='推力系数 / (N/A)')
 

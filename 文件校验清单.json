@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "package": "直线电机对托测试上位机 V1.3.2（1221）Windows x64",
+  "package": "直线电机对托测试上位机 V1.3.2（1228）Windows x64",
   "version": "1.3.2",
   "python": "3.13.15 x64",
   "files": {
@@ -13,12 +13,12 @@
       "sha256": "5b98f961dd663bef6ba773269446cb70a2777dac79fdec9344670fe482a17c32"
     },
     "1221使用说明.md": {
-      "bytes": 28293,
-      "sha256": "acd61c1161ba04e4b545a0817550634a635e59dac069580d57126d8e43b6981e"
+      "bytes": 29136,
+      "sha256": "a67af384bb7027ff3be62b63c8b28e4d962535d8232d538a3e508ede5289691e"
     },
     "README.md": {
-      "bytes": 6602,
-      "sha256": "a9181b9f4b49652daa201a596a3ad584c98ca861707f7cac5a24851c92a63dd3"
+      "bytes": 7132,
+      "sha256": "b9c1c55694686e3c02190a468c8074751a317bde28ba733c71d3abc4f21cefc9"
     },
     "runtime/DLLs/_asyncio.pyd": {
       "bytes": 72928,
@@ -13773,8 +13773,8 @@
       "sha256": "7ed54d8d8f447639ab8b0c39025cc67654243e71676381e61902abe2f7822aaf"
     },
     "应用/上位机-1109/prod_app.py": {
-      "bytes": 242833,
-      "sha256": "24a5b60385a3d826fe39acb07d67593c2cae7058880fc00dcc55e042afd238b8"
+      "bytes": 242842,
+      "sha256": "4bca2d46dfe6b14792208719e496559420f14aeed6795be47d0221635994a8a6"
     },
     "应用/上位机-1109/prod_auto_zero.py": {
       "bytes": 8511,
@@ -13969,8 +13969,8 @@
       "sha256": "2d7fd508ee7d418daf0362dec66fa1f055b6fdd0d01168cd56b9b205096faf58"
     },
     "应用/上位机-1109/prod_report.py": {
-      "bytes": 186529,
-      "sha256": "19a1d25de096e67bca075d50e05e129edf3843cd674db4b9419a8193b6efcd1a"
+      "bytes": 188822,
+      "sha256": "4b4e141459d5da96ea2d0eb5161b4300a3048459f7bf3266e9ea5a9feda583ea"
     },
     "应用/上位机-1109/prod_report_force_alignment.html": {
       "bytes": 4916,
@@ -14005,8 +14005,8 @@
       "sha256": "34a899201b590e0d7a55991b2ec796d648da2a8f7aaeef726a4dc23c6602b996"
     },
     "应用/上位机-1109/prod_sequence_ui.py": {
-      "bytes": 148865,
-      "sha256": "1d891762cf83ef18f84ffabdfe4d4aa500638606fefdaaf433f6f086d54aa957"
+      "bytes": 149465,
+      "sha256": "e819cfc7fcc0f73c5c3d07bc6b2548f1a6ba73954b76b624ea8d679060f7528b"
     },
     "应用/上位机-1109/prod_stage_flash.py": {
       "bytes": 30642,
@@ -14016,13 +14016,17 @@
       "bytes": 20322,
       "sha256": "8a7f0bc41a09a328d3cfe8806dd2a75ab61f30e9b38dbc0acee9c3bdae094aa1"
     },
+    "应用/上位机-1109/prod_thrust_alignment.py": {
+      "bytes": 6515,
+      "sha256": "52c9ecfbeaad291276c94ce4a21a9983a64fd833cb799b46513eab63aa20fa94"
+    },
     "应用/上位机-1109/prod_thrust_diagnostics.py": {
       "bytes": 10780,
       "sha256": "7133821a5571abe47a463b61e12927fb321cb54f6d5dad8eb5b8176798fd9323"
     },
     "应用/上位机-1109/prod_thrust_scan.py": {
-      "bytes": 22035,
-      "sha256": "ca2400dab10ba4604c2059457ef218e0c6dcf38e70687395c9aa73f68d0eddf5"
+      "bytes": 25412,
+      "sha256": "98de99e4a3d8e2dd0172cb1aba9045c6040fa1382c55dd3321c86d992a56793e"
     },
     "应用/上位机-1109/prod_timed_compensation.py": {
       "bytes": 15510,
@@ -14057,12 +14061,12 @@
       "sha256": "523b134235b8cc9db5f9c0ee04f9de8232607258a235e7159f54ed35659b13cc"
     },
     "应用/上位机-1109/prod_vector_view.py": {
-      "bytes": 22988,
-      "sha256": "2208e8a63968fc7f895afcefe8d371afb9bdb42c593c5f45db7487423889af83"
+      "bytes": 23670,
+      "sha256": "2d88a879b73ff9d4fc59487574b53765713fac319c9476f8cbf191aba9b53a34"
     },
     "应用/上位机-1109/prod_workflow.py": {
-      "bytes": 80155,
-      "sha256": "c34d756b449775a8c60f24c80323359c7ff68a25e0966401a51dd4ec45a834c3"
+      "bytes": 80216,
+      "sha256": "7d543a73627560a5e7ded93de8a7a93e1e1ccf823743a3a21de25af7d23c625e"
     },
     "应用/上位机-1109/requirements.txt": {
       "bytes": 42,
@@ -14344,6 +14348,10 @@
       "bytes": 9108,
       "sha256": "189b5b4ad58336e475f14bc9926cc3f06bd9204757e53488453b655e3c8e72c1"
     },
+    "应用/上位机-1109/tests/test_thrust_force_alignment.py": {
+      "bytes": 11882,
+      "sha256": "d5746799376a9088475ae362c6424cc254443153a8159bb4721ecb3e9423a439"
+    },
     "应用/上位机-1109/tests/test_thrust_original_flow.py": {
       "bytes": 5659,
       "sha256": "4c334cbdd9f95cd03299b6d321cc0a3c0cd1daecca1717414c07614417a2cccc"
@@ -14429,8 +14437,8 @@
       "sha256": "ed5dc231359a084abf05048fb4f10ca57f365c73dededeb404376f5a53e890c2"
     },
     "应用/上位机-1109/tools/bench_force_angle.py": {
-      "bytes": 48866,
-      "sha256": "fb261efda480cba680be4b1804aa565de38b1475bb1721b1d824f6278d88ff21"
+      "bytes": 48949,
+      "sha256": "44fe7a1b3e03cc75adf55753b76cc4fd107af92e66199078e915fa2d9a1e113b"
     },
     "应用/上位机-1109/tools/bench_force_angle_math.py": {
       "bytes": 23021,
